@@ -1,0 +1,18 @@
+VERIFICACIÓN V20 — CLUB INDEPENDIENTE
+
+PASÓ
+1. Test HTTP local con Node 24.12.0: /salud y /club/publico/salud identifican el servidor Club V20; CORS permite Authorization; consulta WhatsApp devuelve 7 estrellas; admin sin token no autorizado; JSON inválido rechazado. Todas las rutas probadas de chat/webhook del bot devuelven 404.
+2. Test de módulos: resumen mínimo sin nombre/correo/dirección/montos/detalle; número inválido rechazado; número sin compras no recibe pase; Wallet firmado simulado; pedido sin aprobación, precio/stock/total, recibo, historial intacto, estrella pendiente y reintento sin doble descuento.
+3. Firebase Admin importa correctamente con Node 24.12.0. No se inicializó Firebase real para esa comprobación. package-lock fija dependencias y .node-version establece versión compatible.
+4. El servidor nuevo NO incluye ni importa bot.js, saberes.js o charlemos.js. No existe reenvío al bot.
+5. Navegador con mocks: todas las peticiones Club van al nuevo dominio simulado; chat va al servicio anterior del bot; panel actualiza Wallet en el nuevo servicio con token. Sin URL del Club configurada no hace ninguna petición Club ni fallback al bot.
+6. Banner, consultas de ambos index, 7 estrellas, apertura Wallet simulada, error de conexión explicado, catálogo/carrito y login panel comprobados. Sin errores JS en escenarios probados. Capturas revisadas sin defectos críticos observados.
+7. Archivos de interfaz/BotsPG y conocimiento conservados idénticos a V19; módulos de catálogo de Tarjeta y sincronización Firebase de panel intactos. Se cambian únicamente las conexiones Club y caché/configuración de publicación.
+
+NO SE HIZO
+No se crearon repositorios ni servicios Render; no se modificaron repositorio bots, su despliegue ni variables; no se escribió en Firebase real; no se emitió pase real. La URL del nuevo servicio se debe completar tras crearlo. No se aplicaron ni se incluyen reglas nuevas de Firebase.
+
+PENDIENTE REAL
+Credenciales/IAM del nuevo servicio, permisos Wallet y QR/pase real, dominio/URL de producción, pedidos y pagos reales, stock compartido/concurrencia, lectura real de anuncios/productos bajo reglas existentes, cuentas administrativas verificadas y prueba piloto.
+
+Las APIs y datos de los ensayos fueron simulados. Los tests HTTP escucharon solo en loopback y se cerraron al finalizar. No se ejecutó el servidor de producción ni se expuso un puerto en la red.
