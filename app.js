@@ -1,8 +1,13 @@
 import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {instalarClubPublico} from './pg-club-publico.js';
 import {instalarPedidosClub} from './pg-club-pedidos.js';
 import {instalarPinClub} from './pg-club-pin.js';
 import {crearWalletFirmado} from './pg-wallet-firmado.js';
+const AQUI=path.dirname(fileURLToPath(import.meta.url));
+const PAGINA=path.join(AQUI,'index.html');
 export function crearAppClub(io,env=process.env){
  const app=express();app.disable('x-powered-by');
  const origins=new Set(String(env.PG_CLUB_ALLOWED_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean));
@@ -15,7 +20,14 @@ export function crearAppClub(io,env=process.env){
  // Acceso con PIN de 4 digitos (cuenta = WhatsApp registrado, correo solo para crear/recuperar).
  instalarPinClub(app,clubIO);
  app.get('/salud',(req,res)=>res.json({ok:true,version:21,servicio:'pg-club-independiente',build:'V21 · Club con PIN de 4 digitos'}));
- app.get('/',(req,res)=>res.json({servicio:'PG Club independiente',version:21,salud:'/salud',pin:'/club/pin/salud'}));
+ // La pantalla de la Tarjeta (index.html) se sirve en la raiz, igual que en la tienda.
+ app.get('/',(req,res)=>{
+  if(fs.existsSync(PAGINA))return res.sendFile(PAGINA);
+  res.json({servicio:'PG Club independiente',version:21,salud:'/salud',pin:'/club/pin/salud',nota:'Falta index.html en la raiz del servidor.'});
+ });
+ app.get('/index.html',(req,res)=>fs.existsSync(PAGINA)?res.sendFile(PAGINA):res.redirect('/'));
+ // Datos del servicio en JSON (antes estaban en la raiz).
+ app.get('/info',(req,res)=>res.json({servicio:'PG Club independiente',version:21,salud:'/salud',pin:'/club/pin/salud'}));
  app.use((req,res)=>res.status(404).json({error:'Ruta no disponible en el servidor del Club. BotsPG utiliza otro servicio.'}));
  app.use((e,req,res,next)=>res.status(e.status===413?413:400).json({error:e.status===413?'Solicitud demasiado grande.':'Solicitud no válida.'}));
  return app;
