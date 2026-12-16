@@ -1,6 +1,6 @@
 {
   "name": "pg-club-servidor-independiente",
-  "version": "20.0.0",
+  "version": "21.0.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -8,10 +8,13 @@
   },
   "scripts": {
     "start": "node server.js",
-    "test": "node pruebas/aislamiento-test.mjs && node pruebas/publico-test.mjs"
+    "test": "node pruebas/pin-test.mjs"
   },
   "dependencies": {
     "express": "^4.21.2",
     "firebase-admin": "^13.0.0"
+  },
+  "optionalDependencies": {
+    "nodemailer": "^6.9.16"
   }
 }

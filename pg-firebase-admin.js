@@ -2,7 +2,7 @@ import {initializeApp,getApps,cert,applicationDefault} from 'firebase-admin/app'
 import {getAuth} from 'firebase-admin/auth';
 import {getDatabase} from 'firebase-admin/database';
 export function crearFirebasePrivado(env=process.env){
- if(!env.FIREBASE_DB_URL)throw Error('Configurá FIREBASE_DB_URL en el servidor.');
+ if(!env.FIREBASE_DB_URL)throw Error('Configurá FIREBASE_DB_URL en el servidor del Club.');
  let credential;
  if(env.FIREBASE_SERVICE_ACCOUNT_JSON){let data;try{data=JSON.parse(env.FIREBASE_SERVICE_ACCOUNT_JSON);}catch{throw Error('La credencial de servidor no es JSON válido.');}credential=cert(data);}
  else credential=applicationDefault();

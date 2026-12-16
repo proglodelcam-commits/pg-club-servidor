@@ -1,0 +1,122 @@
+// Envío de correos del Club (solo para crear el PIN o recuperarlo).
+// No se envía nada por SMS ni por WhatsApp: el correo es el único canal.
+//
+// Proveedores admitidos (se usa el primero configurado):
+//   1) RESEND_API_KEY            + PG_CLUB_EMAIL_FROM
+//   2) BREVO_API_KEY             + PG_CLUB_EMAIL_FROM
+//   3) SENDGRID_API_KEY          + PG_CLUB_EMAIL_FROM
+//   4) SMTP_HOST/SMTP_PORT/SMTP_USER/SMTP_PASS + PG_CLUB_EMAIL_FROM (nodemailer)
+import http from 'node:http';
+import https from 'node:https';
+
+export class ErrorCorreo extends Error {
+  constructor(mensaje, status = 503) { super(mensaje); this.status = status; }
+}
+
+function pedirJson(url, { method = 'POST', headers = {}, cuerpo } = {}) {
+  const u = new URL(url);
+  const lib = u.protocol === 'http:' ? http : https;
+  const datos = cuerpo ? Buffer.from(JSON.stringify(cuerpo)) : null;
+  return new Promise((resolve, reject) => {
+    const req = lib.request(
+      {
+        hostname: u.hostname,
+        port: u.port || undefined,
+        path: u.pathname + u.search,
+        method,
+        headers: { 'Content-Type': 'application/json', ...(datos ? { 'Content-Length': datos.length } : {}), ...headers },
+        timeout: 15000,
+      },
+      (res) => {
+        let d = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => (d += c));
+        res.on('end', () => {
+          if (res.statusCode < 200 || res.statusCode >= 300) return reject(ErrorCorreo('El proveedor de correo rechazó el envío (HTTP ' + res.statusCode + ').', 502));
+          resolve(d ? JSON.parse(d) : {});
+        });
+      }
+    );
+    req.on('error', () => reject(ErrorCorreo('No se pudo conectar con el proveedor de correo.', 502)));
+    req.on('timeout', () => req.destroy(ErrorCorreo('El proveedor de correo no respondió a tiempo.', 504)));
+    if (datos) req.write(datos);
+    req.end();
+  });
+}
+
+export function crearCorreoClub(env = process.env, deps = {}) {
+  const remitente = String(env.PG_CLUB_EMAIL_FROM || '').trim();
+  const nombre = String(env.PG_CLUB_EMAIL_NOMBRE || 'PG del Campo').trim();
+
+  function proveedor() {
+    if (env.RESEND_API_KEY) return 'resend';
+    if (env.BREVO_API_KEY) return 'brevo';
+    if (env.SENDGRID_API_KEY) return 'sendgrid';
+    if (env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS) return 'smtp';
+    return '';
+  }
+
+  async function enviar({ para, asunto, texto, html }) {
+    const p = proveedor();
+    if (!remitente) throw new ErrorCorreo('Falta configurar el correo remitente del Club (PG_CLUB_EMAIL_FROM).');
+    if (!p) throw new ErrorCorreo('El envío de correo todavía no está configurado. Avisá al negocio.');
+    if (p === 'resend') {
+      await pedirJson('https://api.resend.com/emails', {
+        headers: { Authorization: 'Bearer ' + env.RESEND_API_KEY },
+        cuerpo: { from: nombre + ' <' + remitente + '>', to: [para], subject: asunto, text: texto, html },
+      });
+    } else if (p === 'brevo') {
+      await pedirJson('https://api.brevo.com/v3/smtp/email', {
+        headers: { 'api-key': env.BREVO_API_KEY },
+        cuerpo: { sender: { email: remitente, name: nombre }, to: [{ email: para }], subject: asunto, textContent: texto, htmlContent: html },
+      });
+    } else if (p === 'sendgrid') {
+      await pedirJson('https://api.sendgrid.com/v3/mail/send', {
+        headers: { Authorization: 'Bearer ' + env.SENDGRID_API_KEY },
+        cuerpo: {
+          personalizations: [{ to: [{ email: para }] }],
+          from: { email: remitente, name: nombre },
+          subject: asunto,
+          content: [{ type: 'text/plain', value: texto }],
+        },
+      });
+    } else {
+      let nodemailer;
+      try {
+        nodemailer = deps.nodemailer || (await import('nodemailer')).default;
+      } catch {
+        throw new ErrorCorreo('Falta el paquete de correo (nodemailer) en el servidor del Club.');
+      }
+      const transporte = nodemailer.createTransport({
+        host: env.SMTP_HOST,
+        port: Number(env.SMTP_PORT || 587),
+        secure: String(env.SMTP_SECURE || '') === 'true' || Number(env.SMTP_PORT) === 465,
+        auth: { user: env.SMTP_USER, pass: env.SMTP_PASS },
+      });
+      await transporte.sendMail({ from: nombre + ' <' + remitente + '>', to: para, subject: asunto, text: texto, html });
+    }
+    return { ok: true, proveedor: p };
+  }
+
+  function codigoPin({ codigo, tipo, minutos }) {
+    const accion = tipo === 'crear' ? 'crear tu PIN de 4 dígitos' : 'recuperar tu PIN de 4 dígitos';
+    const texto = [
+      'PG del Campo',
+      '',
+      'Tu código para ' + accion + ' es: ' + codigo,
+      '',
+      'Vence en ' + minutos + ' minutos y se puede usar una sola vez.',
+      'Si no fuiste vos, ignorá este correo: nadie puede entrar sin el código.',
+    ].join('\n');
+    const html =
+      '<div style="font-family:Arial,Helvetica,sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#1f2937">' +
+      '<h2 style="margin:0 0 8px;color:#0f766e">PG del Campo</h2>' +
+      '<p style="margin:0 0 16px">Tu código para ' + accion + ' es:</p>' +
+      '<div style="font-size:34px;letter-spacing:10px;font-weight:700;background:#f0fdfa;border:1px solid #99f6e4;border-radius:12px;padding:16px;text-align:center">' + codigo + '</div>' +
+      '<p style="margin:16px 0 0;color:#475569;font-size:14px">Vence en ' + minutos + ' minutos y se puede usar una sola vez.<br>Si no fuiste vos, ignorá este correo: nadie puede entrar sin el código.</p>' +
+      '</div>';
+    return { texto, html, asunto: 'PG del Campo: código para ' + accion };
+  }
+
+  return { enviar, codigoPin, proveedor };
+}

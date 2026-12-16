@@ -17,6 +17,6 @@ export function instalarClubPublico(app,io){const s=crearClubPublico(io);const r
  app.post('/club/publico/wallet',route((b,ip)=>s.pase(String(b.tel||''),b.action,ip)));
  app.post('/club/admin/actualizar-wallet',async(req,res)=>{res.set('Cache-Control','no-store');try{const token=String(req.headers.authorization||'').replace(/^Bearer\s+/i,''),claims=await io.verifyToken(token),u=await io.getUser(claims.uid),admins=new Set(String(io.env?.PG_CLUB_ADMIN_UIDS||'').split(',').map(x=>x.trim()));if(!u||u.disabled||!u.emailVerified||!claims.email_verified||String(claims.email||'').toLowerCase()!==String(u.email||'').toLowerCase()||!admins.has(u.uid)||await io.get('admins/'+u.uid)!==true)throw error('Administrador no autorizado.',403);const b=typeof req.body==='string'?JSON.parse(req.body):req.body||{};res.json(await s.pase(String(b.tel||''),'update',req.ip));}catch(e){res.status(e.status||401).json({error:e.status?e.message:'No se pudo autenticar al administrador o actualizar Wallet.'});}});
  for(const path of ['/club/cuenta/registro','/club/cuenta/estado','/club/cuenta/solicitar','/club/cuenta/pin','/club/admin/acceso','/club/admin/accesos'])app.post(path,(req,res)=>res.status(410).json({error:'El Club V20 se consulta por WhatsApp, sin registro ni aprobación. Actualizá la web.'}));
- app.get('/club/publico/salud',(req,res)=>res.json({ok:true,version:20,servicio:'pg-club-independiente',modo:'WhatsApp sin cuenta'}));
+ app.get('/club/publico/salud',(req,res)=>res.json({ok:true,version:20,servicio:'pg-club-independiente'}));
  return s;
 }
