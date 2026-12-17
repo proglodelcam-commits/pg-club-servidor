@@ -392,6 +392,24 @@ export function instalarPinClub(app, io) {
       return io.wallet(cuerpo.t, 'wallet');
     }));
   }
-  app.get('/club/pin/salud', (_req, res) => res.json({ ok: true, version: 21, servicio: 'pg-club-pin', minutosToken: club.minutosToken }));
+  // Latido del servicio: sirve para despertarlo y para saber si el correo esta listo.
+  app.get('/club/pin/salud', (_req, res) => {
+    const vars = io.env || process.env;
+    let proveedor = '';
+    try { proveedor = io.correo && typeof io.correo.proveedor === 'function' ? io.correo.proveedor() : ''; } catch (e) { proveedor = ''; }
+    const remitente = String(vars.PG_CLUB_EMAIL_FROM || '');
+    const dominio = remitente.indexOf('@') > -1 ? remitente.split('@').pop() : '';
+    res.json({
+      ok: true,
+      version: 24,
+      servicio: 'pg-club-pin',
+      minutosToken: club.minutosToken,
+      correo: {
+        configurado: Boolean(proveedor && remitente),
+        proveedor: proveedor || 'sin configurar',
+        remitente: dominio ? '***@' + dominio : '',
+      },
+    });
+  });
   return club;
 }
