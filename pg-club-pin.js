@@ -129,20 +129,49 @@ export function crearPinClub(io) {
     const c = await cuenta(tel);
     return pend?.correo || c?.correo || '';
   }
+  // Lee el saldo del cliente tolerando distintas formas de guardarlo:
+  //  - clientes/{tel}/total_compras (lo que usa el panel)
+  //  - clientes/{tel}/compras (si no hay contador, se cuentan las compras)
+  //  - clientes/{tel}/estrellas (si el negocio ya lo guarda asi)
+  async function saldoCliente(tel) {
+    const nodo = (await get('clientes/' + tel)) || {};
+    const comprasNodo = nodo && typeof nodo.compras === 'object' && nodo.compras ? nodo.compras : null;
+    let compras = Number(nodo.total_compras);
+    if (!Number.isFinite(compras) || compras < 0) {
+      compras = comprasNodo ? Object.keys(comprasNodo).length : 0;
+    }
+    let enRevision = 0;
+    if (comprasNodo) {
+      for (const c of Object.values(comprasNodo)) if (c && c.estrella === 'pendiente') enRevision++;
+    }
+    const estrellasGuardadas = Number(nodo.estrellas);
+    const montoTotal = Number(nodo.monto_total) || 0;
+    return { compras: Math.max(0, Math.floor(compras)), enRevision, montoTotal, estrellasGuardadas, nombre: nodo.nombre || '' };
+  }
+
   async function resumen(tel, nombre) {
-    const [compras, cfg, nombreCliente] = await Promise.all([get('clientes/' + tel + '/total_compras'), get('config/fidelidad'), get('clientes/' + tel + '/nombre')]);
+    const [saldo, cfg] = await Promise.all([saldoCliente(tel), get('config/fidelidad')]);
     const ciclo = Math.max(1, Math.min(50, Number(cfg?.comprasPorPremio || 10)));
-    const n = Math.max(0, Number(compras || 0) || 0);
-    const estrellas = n > 0 && n % ciclo === 0 ? ciclo : n % ciclo;
+    const total = saldo.compras;
+    let estrellas;
+    if (Number.isFinite(saldo.estrellasGuardadas) && saldo.estrellasGuardadas > 0 && saldo.estrellasGuardadas <= ciclo && saldo.estrellasGuardadas % 1 === 0) {
+      estrellas = saldo.estrellasGuardadas;
+    } else {
+      estrellas = total > 0 && total % ciclo === 0 ? ciclo : total % ciclo;
+    }
+    const premioActivo = estrellas >= ciclo;
     return {
       ok: true,
       tel,
-      nombre: String(nombre || nombreCliente || '').split(' ')[0].slice(0, 40) || '',
-      compras: n,
+      nombre: String(nombre || saldo.nombre || '').split(' ')[0].slice(0, 40) || '',
+      compras: total,
+      enRevision: saldo.enRevision,
+      montoTotal: saldo.montoTotal,
       ciclo,
-      estrellas,
-      faltan: estrellas >= ciclo ? 0 : ciclo - estrellas,
+      estrellas: premioActivo ? ciclo : estrellas,
+      faltan: premioActivo ? 0 : ciclo - estrellas,
       premio: Number(cfg?.porcentajePremio ?? 2),
+      premioActivo,
       volumen: Array.isArray(cfg?.volumen) && cfg.volumen.length ? cfg.volumen : [{ min: 600, pct: 1 }, { min: 1200, pct: 2 }, { min: 1800, pct: 3 }],
       porcentaje: Math.min(100, Math.round((estrellas / ciclo) * 100)),
     };
