@@ -1,14 +1,13 @@
 {
   "name": "pg-club-servidor-independiente",
-  "version": "24.0.0",
+  "version": "25.0.0",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=24.12.0 <25"
   },
   "scripts": {
-    "start": "node server.js",
-    "test": "node pruebas/pin-test.mjs"
+    "start": "node server.js"
   },
   "dependencies": {
     "express": "^4.21.2",

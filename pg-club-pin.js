@@ -57,12 +57,28 @@ function compararSeguro(a, b) {
   return timingSafeEqual(x, y);
 }
 
+// Acepta cualquier forma razonable de PG_PIN_SECRET y nunca frena el arranque:
+//  - 64 caracteres hex  -> se usan tal cual (32 bytes)
+//  - base64 de 32 bytes -> se usa tal cual
+//  - cualquier otra frase o clave -> se deriva una clave de 32 bytes con SHA-256
+function claveDeSecreto(propia) {
+  const txt = String(propia || '').trim();
+  if (!txt) return null;
+  if (/^[0-9a-f]{64}$/i.test(txt)) return Buffer.from(txt, 'hex');
+  if (/^[A-Za-z0-9+/=_-]{40,}$/.test(txt)) {
+    let b = null;
+    try { b = Buffer.from(txt.replace(/-/g, '+').replace(/_/g, '/'), 'base64'); } catch { b = null; }
+    if (b && b.length === 32) return b;
+  }
+  return createHash('sha256').update('pg-club-pin|' + txt).digest();
+}
+
 function crearFirmador(env) {
   let clave;
   const propia = String(env.PG_PIN_SECRET || '').trim();
   if (propia) {
-    clave = /^[0-9a-f]{64}$/i.test(propia) ? Buffer.from(propia, 'hex') : Buffer.from(propia, 'base64');
-    if (clave.length !== 32) throw Error('PG_PIN_SECRET tiene que ser una clave de 32 bytes (base64 o 64 caracteres hex).');
+    clave = claveDeSecreto(propia);
+    if (clave.length !== 32) clave = createHash('sha256').update('pg-club-pin|' + propia).digest();
   } else if (env.PG_WALLET_SHARED_KEY) {
     // Reutiliza la clave ya configurada para no sumar otra variable obligatoria.
     clave = createHash('sha256').update('pg-club-pin|' + String(env.PG_WALLET_SHARED_KEY)).digest();
@@ -183,7 +199,25 @@ export function crearPinClub(io) {
     const codigo = String(randomInt(0, 1000000)).padStart(6, '0');
     const h = hashCorreo(correoDestino);
     const mensaje = correo.codigoPin({ codigo, tipo, minutos: minutosCodigo });
-    await correo.enviar({ para: correoDestino, asunto: mensaje.asunto, texto: mensaje.texto, html: mensaje.html });
+    // Se deja registro del ultimo intento para poder explicar en la pagina
+    // por que no llego el correo (visible en /club/pin/salud?tel=...).
+    const registro = {
+      ts: clock(),
+      tipo,
+      proveedor: typeof correo.proveedor === 'function' ? correo.proveedor() : '',
+      correo: mascaraCorreo(correoDestino),
+      ok: false,
+      error: '',
+    };
+    try {
+      await correo.enviar({ para: correoDestino, asunto: mensaje.asunto, texto: mensaje.texto, html: mensaje.html });
+      registro.ok = true;
+    } catch (e) {
+      registro.error = String((e && e.message) || 'No se pudo enviar el correo.');
+      try { await patch('club_pin_envios/' + tel, registro); } catch { /* el aviso no debe tapar el error real */ }
+      throw e;
+    }
+    try { await patch('club_pin_envios/' + tel, registro); } catch { /* idem */ }
     await patch('', {
       ['club_pin_codigos/' + createHash('sha256').update(tel + '|' + tipo + '|' + codigo).digest('hex')]: {
         tel,
@@ -393,15 +427,15 @@ export function instalarPinClub(app, io) {
     }));
   }
   // Latido del servicio: sirve para despertarlo y para saber si el correo esta listo.
-  app.get('/club/pin/salud', (_req, res) => {
+  app.get('/club/pin/salud', async (req, res) => {
     const vars = io.env || process.env;
     let proveedor = '';
     try { proveedor = io.correo && typeof io.correo.proveedor === 'function' ? io.correo.proveedor() : ''; } catch (e) { proveedor = ''; }
     const remitente = String(vars.PG_CLUB_EMAIL_FROM || '');
     const dominio = remitente.indexOf('@') > -1 ? remitente.split('@').pop() : '';
-    res.json({
+    const datos = {
       ok: true,
-      version: 24,
+      version: 25,
       servicio: 'pg-club-pin',
       minutosToken: club.minutosToken,
       correo: {
@@ -409,7 +443,53 @@ export function instalarPinClub(app, io) {
         proveedor: proveedor || 'sin configurar',
         remitente: dominio ? '***@' + dominio : '',
       },
-    });
+    };
+    const tel = limpiarTel(req.query && req.query.tel);
+    if (/^[5678]\d{7}$/.test(tel)) {
+      try {
+        const u = await io.get('club_pin_envios/' + tel);
+        datos.ultimoEnvio = u ? {
+          ok: Boolean(u.ok),
+          cuando: Number(u.cuando || u.ts || 0),
+          tipo: u.tipo || '',
+          proveedor: u.proveedor || '',
+          correo: u.correo || '',
+          error: u.error || '',
+        } : null;
+      } catch (e) { datos.ultimoEnvio = null; }
+    }
+    res.json(datos);
   });
+
+  // Pagina simple para mirar el estado del correo desde el telefono.
+  app.get('/club/pin/correo', async (req, res) => {
+    const vars = io.env || process.env;
+    let proveedor = '';
+    try { proveedor = io.correo && typeof io.correo.proveedor === 'function' ? io.correo.proveedor() : ''; } catch (e) { proveedor = ''; }
+    const remitente = String(vars.PG_CLUB_EMAIL_FROM || '');
+    const listo = Boolean(proveedor && remitente);
+    const tel = limpiarTel(req.query && req.query.tel);
+    let ultimo = null;
+    if (/^[5678]\d{7}$/.test(tel)) { try { ultimo = await io.get('club_pin_envios/' + tel); } catch (e) { ultimo = null; } }
+    const fila = (k, v) => '<tr><th style="text-align:left;padding:8px 12px;border-bottom:1px solid #e5e7eb">' + k + '</th><td style="padding:8px 12px;border-bottom:1px solid #e5e7eb">' + v + '</td></tr>';
+    const cuando = ultimo && (ultimo.cuando || ultimo.ts) ? new Date(Number(ultimo.cuando || ultimo.ts)).toLocaleString('es-NI') : '';
+    const html = '<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+      '<title>Correo del Club</title><body style="font-family:Arial,Helvetica,sans-serif;background:#f8faf8;margin:0;padding:24px;color:#1f2937">' +
+      '<div style="max-width:560px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:14px;padding:20px">' +
+      '<h1 style="font-size:20px;margin:0 0 12px">Correo del Club</h1>' +
+      '<p style="margin:0 0 16px;font-size:14px;color:#4b5563">Estado del envío de códigos para crear o recuperar el PIN. Esta página no manda correos.</p>' +
+      '<table style="width:100%;border-collapse:collapse;font-size:14px">' +
+      fila('Correo configurado', listo ? '<b style="color:#15803d">Sí</b>' : '<b style="color:#b91c1c">No</b>') +
+      fila('Proveedor', proveedor || 'sin configurar') +
+      fila('Remitente', remitente ? remitente.replace(/^[^@]*@/, '***@') : 'sin configurar (PG_CLUB_EMAIL_FROM)') +
+      (ultimo ? fila('Último intento', (ultimo.ok ? '<b style="color:#15803d">Enviado</b>' : '<b style="color:#b91c1c">Falló</b>') + (cuando ? ' · ' + cuando : '') + (ultimo.correo ? ' · ' + ultimo.correo : '')) : '') +
+      (ultimo && ultimo.error ? fila('Motivo', String(ultimo.error)) : '') +
+      '</table>' +
+      (listo ? '' : '<p style="margin:16px 0 0;font-size:14px;color:#b91c1c">Falta configurar PG_CLUB_EMAIL_FROM y una clave de proveedor (RESEND_API_KEY, BREVO_API_KEY, SENDGRID_API_KEY o SMTP_HOST/SMTP_USER/SMTP_PASS) en el servicio del Club.</p>') +
+      '<p style="margin:16px 0 0;font-size:13px;color:#6b7280">Para ver el último envío de un cliente, agregá al final <code>?tel=81234567</code>.</p>' +
+      '</div></body></html>';
+    res.type('html').send(html);
+  });
+
   return club;
 }
