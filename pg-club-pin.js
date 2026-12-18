@@ -112,6 +112,53 @@ function crearFirmador(env) {
   };
 }
 
+
+// Diagnostico del correo: que esta cargado y que falta (sin mostrar secretos).
+// De "PG del Campo <club@gmail.com>" saca solo "club@gmail.com".
+function soloCorreo(texto) {
+  const t = String(texto || '').trim();
+  const entre = t.match(/<([^<>\s]+@[^<>\s]+)>/);
+  if (entre) return entre[1];
+  const suelto = t.match(/[^\s<>]+@[^\s<>]+/);
+  return suelto ? suelto[0] : '';
+}
+
+function diagnosticoCorreo(vars) {
+  const v = (n) => String(vars[n] || '').trim();
+  const hayResend = Boolean(v('RESEND_API_KEY'));
+  const hayBrevo = Boolean(v('BREVO_API_KEY'));
+  const haySendgrid = Boolean(v('SENDGRID_API_KEY'));
+  const smtpHost = v('SMTP_HOST'), smtpUser = v('SMTP_USER'), smtpPass = v('SMTP_PASS');
+  const haySmtp = Boolean(smtpHost && smtpUser && smtpPass);
+  const proveedor = hayResend ? 'resend' : hayBrevo ? 'brevo' : haySendgrid ? 'sendgrid' : haySmtp ? 'smtp' : '';
+  const remitente = soloCorreo(v('PG_CLUB_EMAIL_FROM'));
+  const faltan = [];
+  if (!remitente) faltan.push('PG_CLUB_EMAIL_FROM');
+  if (!proveedor) {
+    const algoSmtp = Boolean(smtpHost || smtpUser || smtpPass);
+    if (algoSmtp) {
+      if (!smtpHost) faltan.push('SMTP_HOST');
+      if (!smtpUser) faltan.push('SMTP_USER');
+      if (!smtpPass) faltan.push('SMTP_PASS');
+    } else {
+      faltan.push('SMTP_HOST', 'SMTP_USER', 'SMTP_PASS');
+    }
+  }
+  const enmascarar = (t) => {
+    if (!t) return '';
+    const i = t.indexOf('@');
+    if (i > -1) return t.slice(0, 2) + '***' + t.slice(i - 1);
+    return t.slice(0, 2) + '***';
+  };
+  return { proveedor, remitente, configurado: Boolean(proveedor && remitente), faltan,
+    enviado: {
+      remitente: remitente ? remitente.replace(/^[^@]*@/, '***@') : '',
+      smtpHost, smtpPort: v('SMTP_PORT'), smtpSecure: v('SMTP_SECURE'),
+      smtpUser: smtpUser ? enmascarar(smtpUser) : '', smtpPassLargo: smtpPass.length,
+      resend: hayResend, brevo: hayBrevo, sendgrid: haySendgrid,
+    } };
+}
+
 export function crearPinClub(io) {
   const { get, patch, env = process.env, clock = () => Date.now() } = io;
   const correo = io.correo || crearCorreoClub(env);
@@ -265,12 +312,39 @@ export function crearPinClub(io) {
   // propia (PG_CLUB_ADMIN_KEY). Sirve cuando el correo todavia no esta andando.
   const claveAdmin = String(env.PG_CLUB_ADMIN_KEY || '').trim();
 
+  function claveOk(clave) {
+    if (!claveAdmin) return false;
+    const dada = createHash('sha256').update('admin|' + String(clave || '')).digest();
+    const buena = createHash('sha256').update('admin|' + claveAdmin).digest();
+    return timingSafeEqual(Buffer.from(dada), Buffer.from(buena));
+  }
+
+  // Prueba real de envio: manda un correo de prueba y devuelve el motivo exacto
+  // si el proveedor lo rechaza. Solo con la clave del negocio.
+  async function probarEnvio({ para, clave }, ip) {
+    limitarIp(ip);
+    if (!claveAdmin) throw error('La prueba de correo no está habilitada. Cargá PG_CLUB_ADMIN_KEY en el servicio del Club.', 503);
+    if (!claveOk(clave)) throw error('La clave del negocio no es correcta.', 401);
+    const destino = normalizarCorreo(para);
+    const p = typeof correo.proveedor === 'function' ? correo.proveedor() : '';
+    if (!p) throw error('No hay proveedor de correo cargado. Completá SMTP_HOST, SMTP_USER y SMTP_PASS (o una clave API) y esperá el redeploy.', 400);
+    try {
+      await correo.enviar({
+        para: destino,
+        asunto: 'Prueba de correo · PG del Campo',
+        texto: 'Este es un correo de prueba del Club. Si lo ves, el envío de códigos para el PIN ya funciona.',
+        html: '<p>Este es un correo de prueba del <b>Club</b>.</p><p>Si lo ves, el envío de códigos para el PIN ya funciona.</p>',
+      });
+    } catch (e) {
+      throw error('El proveedor rechazó el envío: ' + String((e && e.message) || 'sin más datos') + '. Revisá usuario, contraseña de aplicación y que el remitente sea la misma cuenta.', 502);
+    }
+    return { ok: true, proveedor: p, para: mascaraCorreo(destino) };
+  }
+
   async function mostrador({ tel, pin, correo: correoDicho, clave }, ip) {
     limitarIp(ip);
     if (!claveAdmin) throw error('El modo mostrador no está habilitado. Cargá PG_CLUB_ADMIN_KEY en el servicio del Club.', 503);
-    const dada = createHash('sha256').update('admin|' + String(clave || '')).digest();
-    const buena = createHash('sha256').update('admin|' + claveAdmin).digest();
-    if (!timingSafeEqual(Buffer.from(dada), Buffer.from(buena))) throw error('La clave del negocio no es correcta.', 401);
+    if (!claveOk(clave)) throw error('La clave del negocio no es correcta.', 401);
     const limpio = validarTel(limpiarTel(tel));
     const nuevoPin = validarPin(pin);
     const c = await cuenta(limpio);
@@ -290,7 +364,7 @@ export function crearPinClub(io) {
       ultimoAcceso: 0,
       fallos: 0,
       bloqueoHasta: 0,
-      version: 26,
+      version: 28,
       alta: (c && c.alta) || 'mostrador',
     };
     const cambios = { ['club_pin_cuentas/' + limpio]: datos };
@@ -420,7 +494,7 @@ export function crearPinClub(io) {
     return resumen(cuerpo.t, c.nombre);
   }
 
-  return { estado, crearIniciar, crearConfirmar, entrar, recuperarIniciar, recuperarConfirmar, mostrador, tarjeta, firmador, resumen, minutosToken, mostradorActivo: Boolean(claveAdmin) };
+  return { estado, crearIniciar, crearConfirmar, entrar, recuperarIniciar, recuperarConfirmar, mostrador, probarEnvio, tarjeta, firmador, resumen, minutosToken, mostradorActivo: Boolean(claveAdmin), pruebaCorreoActiva: Boolean(claveAdmin) };
 }
 
 export function instalarPinClub(app, io) {
@@ -535,18 +609,19 @@ $('crear').addEventListener('click',function(){
   // Latido del servicio: sirve para despertarlo y para saber si el correo esta listo.
   app.get('/club/pin/salud', async (req, res) => {
     const vars = io.env || process.env;
-    let proveedor = '';
-    try { proveedor = io.correo && typeof io.correo.proveedor === 'function' ? io.correo.proveedor() : ''; } catch (e) { proveedor = ''; }
-    const remitente = String(vars.PG_CLUB_EMAIL_FROM || '');
+    const diagnostico = diagnosticoCorreo(vars);
+    const proveedor = diagnostico.proveedor;
+    const remitente = soloCorreo(vars.PG_CLUB_EMAIL_FROM);
     const dominio = remitente.indexOf('@') > -1 ? remitente.split('@').pop() : '';
     const datos = {
       ok: true,
-      version: 26,
+      version: 28,
       servicio: 'pg-club-pin',
       minutosToken: club.minutosToken,
       mostrador: club.mostradorActivo,
       correo: {
         configurado: Boolean(proveedor && remitente),
+        faltan: diagnostico.faltan,
         proveedor: proveedor || 'sin configurar',
         remitente: dominio ? '***@' + dominio : '',
       },
@@ -568,32 +643,75 @@ $('crear').addEventListener('click',function(){
     res.json(datos);
   });
 
+  const paginaAviso = (bien, texto) => '<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<title>Prueba de correo</title><body style="font-family:Arial,Helvetica,sans-serif;background:#f8faf8;margin:0;padding:24px;color:#1f2937">' +
+    '<div style="max-width:560px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:14px;padding:20px">' +
+    '<h1 style="font-size:19px;margin:0 0 10px">' + (bien ? 'Correo de prueba enviado' : 'No se pudo enviar') + '</h1>' +
+    '<p style="margin:0 0 16px;font-size:14px;line-height:1.5;color:' + (bien ? '#166534' : '#b91c1c') + '">' + texto + '</p>' +
+    '<a href="/club/pin/correo" style="display:inline-block;padding:10px 14px;border-radius:8px;background:#166534;color:#fff;text-decoration:none;font-size:14px">Volver al estado del correo</a>' +
+    '</div></body></html>';
+
+  app.post('/club/pin/correo/prueba', async (req, res) => {
+    const b = req.body || {};
+    const quiereHtml = String(req.get('content-type') || '').includes('urlencoded');
+    try {
+      const r = await club.probarEnvio({ para: b.correo, clave: b.clave }, req.ip);
+      if (!quiereHtml) return res.json(r);
+      res.type('html').send(paginaAviso(true, 'Se envió a ' + r.para + ' usando ' + r.proveedor + '. Revisá la bandeja de entrada y también el correo no deseado.'));
+    } catch (e) {
+      const status = e.status || 500;
+      if (status >= 500) console.error('[pin] ' + (e.stack || e.message));
+      if (!quiereHtml) return res.status(status).json({ error: e.message });
+      res.status(status).type('html').send(paginaAviso(false, String(e.message || 'No se pudo enviar.')));
+    }
+  });
+
   // Pagina simple para mirar el estado del correo desde el telefono.
   app.get('/club/pin/correo', async (req, res) => {
     const vars = io.env || process.env;
-    let proveedor = '';
-    try { proveedor = io.correo && typeof io.correo.proveedor === 'function' ? io.correo.proveedor() : ''; } catch (e) { proveedor = ''; }
-    const remitente = String(vars.PG_CLUB_EMAIL_FROM || '');
-    const listo = Boolean(proveedor && remitente);
+    const d = diagnosticoCorreo(vars);
     const tel = limpiarTel(req.query && req.query.tel);
     let ultimo = null;
     if (/^[5678]\d{7}$/.test(tel)) { try { ultimo = await io.get('club_pin_envios/' + tel); } catch (e) { ultimo = null; } }
-    const fila = (k, v) => '<tr><th style="text-align:left;padding:8px 12px;border-bottom:1px solid #e5e7eb">' + k + '</th><td style="padding:8px 12px;border-bottom:1px solid #e5e7eb">' + v + '</td></tr>';
+    const fila = (k, v) => '<tr><th style="text-align:left;padding:8px 12px;border-bottom:1px solid #e5e7eb;white-space:nowrap">' + k + '</th><td style="padding:8px 12px;border-bottom:1px solid #e5e7eb">' + v + '</td></tr>';
+    const si = '<b style="color:#15803d">sí</b>';
+    const no = '<b style="color:#b91c1c">falta</b>';
     const cuando = ultimo && (ultimo.cuando || ultimo.ts) ? new Date(Number(ultimo.cuando || ultimo.ts)).toLocaleString('es-NI') : '';
+    const lista = d.faltan.length
+      ? '<p style="margin:14px 0 0;font-size:14px;color:#b91c1c"><b>Falta cargar:</b> ' + d.faltan.map((x) => '<code>' + x + '</code>').join(', ') + '</p>'
+      : '';
     const html = '<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
       '<title>Correo del Club</title><body style="font-family:Arial,Helvetica,sans-serif;background:#f8faf8;margin:0;padding:24px;color:#1f2937">' +
-      '<div style="max-width:560px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:14px;padding:20px">' +
+      '<div style="max-width:600px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:14px;padding:20px">' +
       '<h1 style="font-size:20px;margin:0 0 12px">Correo del Club</h1>' +
       '<p style="margin:0 0 16px;font-size:14px;color:#4b5563">Estado del envío de códigos para crear o recuperar el PIN. Esta página no manda correos.</p>' +
       '<table style="width:100%;border-collapse:collapse;font-size:14px">' +
-      fila('Correo configurado', listo ? '<b style="color:#15803d">Sí</b>' : '<b style="color:#b91c1c">No</b>') +
-      fila('Proveedor', proveedor || 'sin configurar') +
-      fila('Remitente', remitente ? remitente.replace(/^[^@]*@/, '***@') : 'sin configurar (PG_CLUB_EMAIL_FROM)') +
+      fila('Correo configurado', d.configurado ? '<b style="color:#15803d">Sí</b>' : '<b style="color:#b91c1c">No</b>') +
+      fila('Proveedor', d.proveedor || 'sin configurar') +
+      fila('Remitente', d.enviado.remitente || 'falta PG_CLUB_EMAIL_FROM') +
+      '</table>' +
+      '<h2 style="font-size:15px;margin:20px 0 8px">Variables del correo</h2>' +
+      '<table style="width:100%;border-collapse:collapse;font-size:13.5px">' +
+      fila('SMTP_HOST', d.enviado.smtpHost || no) +
+      fila('SMTP_PORT', d.enviado.smtpPort || no) +
+      fila('SMTP_SECURE', d.enviado.smtpSecure || no) +
+      fila('SMTP_USER', d.enviado.smtpUser || no) +
+      fila('SMTP_PASS', d.enviado.smtpPassLargo ? si + ' (' + d.enviado.smtpPassLargo + ' caracteres)' : no) +
+      fila('RESEND_API_KEY', d.enviado.resend ? si : no) +
+      fila('BREVO_API_KEY', d.enviado.brevo ? si : no) +
+      fila('SENDGRID_API_KEY', d.enviado.sendgrid ? si : no) +
       (ultimo ? fila('Último intento', (ultimo.ok ? '<b style="color:#15803d">Enviado</b>' : '<b style="color:#b91c1c">Falló</b>') + (cuando ? ' · ' + cuando : '') + (ultimo.correo ? ' · ' + ultimo.correo : '')) : '') +
       (ultimo && ultimo.error ? fila('Motivo', String(ultimo.error)) : '') +
       '</table>' +
-      (listo ? '' : '<p style="margin:16px 0 0;font-size:14px;color:#b91c1c">Falta configurar PG_CLUB_EMAIL_FROM y una clave de proveedor (RESEND_API_KEY, BREVO_API_KEY, SENDGRID_API_KEY o SMTP_HOST/SMTP_USER/SMTP_PASS) en el servicio del Club.</p>') +
-      '<p style="margin:16px 0 0;font-size:13px;color:#6b7280">Para ver el último envío de un cliente, agregá al final <code>?tel=81234567</code>.</p>' +
+      lista +
+      (club.pruebaCorreoActiva ? '<h2 style="font-size:15px;margin:22px 0 8px">Probar el correo</h2>' +
+        '<p style="margin:0 0 10px;font-size:13.5px;color:#4b5563">Manda un correo de verdad a la dirección que escribas. Si Gmail lo rechaza, acá aparece el motivo exacto.</p>' +
+        '<form method="post" action="/club/pin/correo/prueba" style="display:flex;flex-direction:column;gap:8px">' +
+        '<input name="correo" type="email" required placeholder="tu-correo@gmail.com" style="padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:14px">' +
+        '<input name="clave" type="password" required placeholder="Clave del negocio (PG_CLUB_ADMIN_KEY)" style="padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:14px">' +
+        '<button type="submit" style="padding:11px 14px;border:0;border-radius:8px;background:#166534;color:#fff;font-size:14px;font-weight:700">Enviar correo de prueba</button>' +
+        '</form>' : '') +
+      '<p style="margin:16px 0 0;font-size:13px;color:#6b7280">Para ver el último envío de un cliente, agregá al final <code>?tel=81234567</code>. Después de cambiar variables, esperá el redeploy y recargá esta página.</p>' +
       '</div></body></html>';
     res.type('html').send(html);
   });
