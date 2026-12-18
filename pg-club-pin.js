@@ -261,6 +261,45 @@ export function crearPinClub(io) {
     };
   }
 
+  // Modo mostrador: el negocio crea o reinicia el PIN en persona, con una clave
+  // propia (PG_CLUB_ADMIN_KEY). Sirve cuando el correo todavia no esta andando.
+  const claveAdmin = String(env.PG_CLUB_ADMIN_KEY || '').trim();
+
+  async function mostrador({ tel, pin, correo: correoDicho, clave }, ip) {
+    limitarIp(ip);
+    if (!claveAdmin) throw error('El modo mostrador no está habilitado. Cargá PG_CLUB_ADMIN_KEY en el servicio del Club.', 503);
+    const dada = createHash('sha256').update('admin|' + String(clave || '')).digest();
+    const buena = createHash('sha256').update('admin|' + claveAdmin).digest();
+    if (!timingSafeEqual(Buffer.from(dada), Buffer.from(buena))) throw error('La clave del negocio no es correcta.', 401);
+    const limpio = validarTel(limpiarTel(tel));
+    const nuevoPin = validarPin(pin);
+    const c = await cuenta(limpio);
+    let destino = (c && c.correo) ? c.correo : '';
+    if (correoDicho) destino = normalizarCorreo(correoDicho);
+    const sal = randomBytes(16).toString('hex');
+    const ahora = clock();
+    const datos = {
+      tel: limpio,
+      correo: destino,
+      correoHash: destino ? hashCorreo(destino) : '',
+      pinSalt: sal,
+      pinHash: hashearPin(nuevoPin, sal),
+      pinAlg: 'scrypt-16384-8-1',
+      creado: (c && c.creado) || ahora,
+      actualizado: ahora,
+      ultimoAcceso: 0,
+      fallos: 0,
+      bloqueoHasta: 0,
+      version: 26,
+      alta: (c && c.alta) || 'mostrador',
+    };
+    const cambios = { ['club_pin_cuentas/' + limpio]: datos };
+    if (destino) cambios['club_pin_correos/' + hashCorreo(destino)] = limpio;
+    cambios['club_pin_pendientes/' + limpio] = null;
+    await patch('', cambios);
+    return { ok: true, tel: limpio, nuevo: !c, correo: destino ? mascaraCorreo(destino) : '' };
+  }
+
   async function crearIniciar({ tel, correo: correoDestino }, ip) {
     const limpio = validarTel(limpiarTel(tel));
     const c = normalizarCorreo(correoDestino);
@@ -381,7 +420,7 @@ export function crearPinClub(io) {
     return resumen(cuerpo.t, c.nombre);
   }
 
-  return { estado, crearIniciar, crearConfirmar, entrar, recuperarIniciar, recuperarConfirmar, tarjeta, firmador, resumen, minutosToken };
+  return { estado, crearIniciar, crearConfirmar, entrar, recuperarIniciar, recuperarConfirmar, mostrador, tarjeta, firmador, resumen, minutosToken, mostradorActivo: Boolean(claveAdmin) };
 }
 
 export function instalarPinClub(app, io) {
@@ -416,6 +455,8 @@ export function instalarPinClub(app, io) {
   app.post('/club/pin/entrar', ruta(club.entrar));
   app.post('/club/pin/recuperar/iniciar', ruta(club.recuperarIniciar));
   app.post('/club/pin/recuperar/confirmar', ruta(club.recuperarConfirmar));
+  // Modo mostrador (sin correo): el negocio crea el PIN con su clave.
+  app.post('/club/pin/mostrador', ruta(club.mostrador));
   app.post('/club/tarjeta', conPase(club.tarjeta));
   // El pase de Wallet tambien exige el PIN: nadie sin PIN puede generarlo.
   if (typeof io.wallet === 'function') {
@@ -426,6 +467,71 @@ export function instalarPinClub(app, io) {
       return io.wallet(cuerpo.t, 'wallet');
     }));
   }
+  // Pagina del mostrador: el negocio crea o reinicia el PIN en persona.
+  app.get('/club/pin/mostrador', (req, res) => {
+    const activo = Boolean(String((io.env || process.env).PG_CLUB_ADMIN_KEY || '').trim());
+    const html = `<!doctype html>
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Crear PIN · PG del Campo</title>
+<style>
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;background:#f3f7f1;margin:0;padding:18px;color:#1b382b}
+.caja{max-width:430px;margin:0 auto;background:#fff;border:1px solid #dbe6d5;border-radius:16px;padding:20px}
+h1{font-size:20px;margin:0 0 6px}
+p.sub{margin:0 0 16px;font-size:13.5px;color:#5b6b55;line-height:1.5}
+label{display:block;font-size:12.5px;font-weight:700;margin:12px 0 5px;color:#3e5138}
+input{width:100%;box-sizing:border-box;padding:12px;border:1px solid #c3d2bb;border-radius:10px;font-size:16px;background:#fff}
+button{width:100%;margin-top:16px;padding:13px;border:0;border-radius:11px;background:#1b382b;color:#fff;font-size:15px;font-weight:700}
+button:disabled{opacity:.6}
+.aviso{margin-top:14px;font-size:13.5px;line-height:1.5;padding:12px;border-radius:10px;display:none}
+.ok{display:block;background:#eaf7ee;color:#166534;border:1px solid #b7e2c3}
+.err{display:block;background:#fdecec;color:#991b1b;border:1px solid #f3bcbc}
+small{display:block;margin-top:14px;font-size:11.5px;color:#7b8a74;line-height:1.5}
+</style>
+<div class="caja">
+  <h1>Crear PIN en el mostrador</h1>
+  <p class="sub">Para cuando el cliente está enfrente y el correo todavía no está configurado. Vos escribís el PIN que él elige, dos veces.</p>
+  ${activo ? '' : '<p class="sub" style="color:#991b1b"><b>Falta la clave del negocio:</b> cargá PG_CLUB_ADMIN_KEY en el servicio del Club y volvé a desplegar.</p>'}
+  <label for="clave">Clave del negocio</label>
+  <input id="clave" type="password" autocomplete="current-password" placeholder="La clave que pusiste en Render">
+  <label for="tel">WhatsApp del cliente (8 dígitos)</label>
+  <input id="tel" type="tel" inputmode="numeric" maxlength="8" placeholder="81234567">
+  <label for="correo">Correo del cliente (opcional)</label>
+  <input id="correo" type="email" inputmode="email" placeholder="para recuperar el PIN después">
+  <label for="pin">PIN de 4 dígitos que eligió el cliente</label>
+  <input id="pin" type="password" inputmode="numeric" maxlength="4" placeholder="••••">
+  <label for="pin2">Repetir el PIN</label>
+  <input id="pin2" type="password" inputmode="numeric" maxlength="4" placeholder="••••">
+  <button id="crear" type="button">Crear o reiniciar el PIN</button>
+  <div class="aviso" id="aviso" role="status"></div>
+  <small>El PIN queda guardado cifrado. El cliente después entra en la tienda con su WhatsApp y esos 4 dígitos, en la pestaña «Ya tengo PIN».</small>
+</div>
+<script>
+var $=function(i){return document.getElementById(i)};
+var avisoEl=$('aviso');
+try{ var g=sessionStorage.getItem('pg_club_admin'); if(g) $('clave').value=g; }catch(e){}
+function decir(t,ok){ avisoEl.textContent=t; avisoEl.className='aviso '+(ok?'ok':'err'); }
+$('crear').addEventListener('click',function(){
+  var clave=$('clave').value.trim(), tel=$('tel').value.replace(/[^0-9]/g,''), pin=$('pin').value.replace(/[^0-9]/g,''), pin2=$('pin2').value.replace(/[^0-9]/g,'');
+  if(!clave){ return decir('Escribí la clave del negocio.',false); }
+  if(tel.length!==8){ return decir('El WhatsApp tiene que tener 8 dígitos.',false); }
+  if(!/^[0-9]{4}$/.test(pin)){ return decir('El PIN tiene que ser de 4 números.',false); }
+  if(pin!==pin2){ return decir('Los dos PIN no coinciden.',false); }
+  var b=$('crear'); b.disabled=true; decir('Guardando…',true);
+  fetch('/club/pin/mostrador',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({clave:clave,tel:tel,pin:pin,correo:$('correo').value.trim()})})
+    .then(function(r){ return r.json().catch(function(){return{}}).then(function(d){ if(!r.ok) throw new Error(d.error||'No se pudo guardar.'); return d; }); })
+    .then(function(d){
+      try{ sessionStorage.setItem('pg_club_admin',clave); }catch(e){}
+      decir((d.nuevo?'PIN creado':'PIN actualizado')+' para '+d.tel+(d.correo?' · '+d.correo:'')+'. Ya puede entrar en la tienda con «Ya tengo PIN».',true);
+      $('pin').value=''; $('pin2').value=''; $('tel').value=''; $('correo').value='';
+    })
+    .catch(function(e){ decir(e.message,false); })
+    .then(function(){ b.disabled=false; });
+});
+</script>
+</html>`;
+    res.type('html').send(html);
+  });
+
   // Latido del servicio: sirve para despertarlo y para saber si el correo esta listo.
   app.get('/club/pin/salud', async (req, res) => {
     const vars = io.env || process.env;
@@ -435,9 +541,10 @@ export function instalarPinClub(app, io) {
     const dominio = remitente.indexOf('@') > -1 ? remitente.split('@').pop() : '';
     const datos = {
       ok: true,
-      version: 25,
+      version: 26,
       servicio: 'pg-club-pin',
       minutosToken: club.minutosToken,
+      mostrador: club.mostradorActivo,
       correo: {
         configurado: Boolean(proveedor && remitente),
         proveedor: proveedor || 'sin configurar',
