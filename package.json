@@ -1,6 +1,6 @@
 {
   "name": "pg-club-servidor-independiente",
-  "version": "30.0.0",
+  "version": "32.0.0",
   "private": true,
   "type": "module",
   "engines": {

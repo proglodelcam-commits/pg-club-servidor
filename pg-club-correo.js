@@ -9,6 +9,15 @@
 import http from 'node:http';
 import https from 'node:https';
 
+// Acepta tanto "correo@gmail.com" como "PG del Campo <correo@gmail.com>".
+export function correoSolo(texto) {
+  const t = String(texto || '').trim();
+  const entre = t.match(/<([^<>\s]+@[^<>\s]+)>/);
+  if (entre) return entre[1];
+  const suelto = t.match(/[^\s<>]+@[^\s<>]+/);
+  return suelto ? suelto[0] : '';
+}
+
 export class ErrorCorreo extends Error {
   constructor(mensaje, status = 503) { super(mensaje); this.status = status; }
 }
@@ -45,7 +54,7 @@ function pedirJson(url, { method = 'POST', headers = {}, cuerpo } = {}) {
 }
 
 export function crearCorreoClub(env = process.env, deps = {}) {
-  const remitente = String(env.PG_CLUB_EMAIL_FROM || '').trim();
+  const remitente = correoSolo(env.PG_CLUB_EMAIL_FROM);
   const nombre = String(env.PG_CLUB_EMAIL_NOMBRE || 'PG del Campo').trim();
 
   function proveedor() {
