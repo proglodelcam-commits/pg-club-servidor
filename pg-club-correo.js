@@ -53,6 +53,14 @@ function pedirJson(url, { method = 'POST', headers = {}, cuerpo } = {}) {
   });
 }
 
+// Ningun envio puede quedar colgado: si el proveedor no contesta, se corta.
+function conLimite(promesa, ms, que) {
+  return Promise.race([
+    promesa,
+    new Promise((_, rej) => setTimeout(() => rej(new ErrorCorreo('El envío por ' + que + ' no respondió en ' + Math.round(ms / 1000) + ' segundos. Puede ser que el hosting bloquee el puerto de correo: probá SMTP_PORT=465 con SMTP_SECURE=true, o cambiá a un proveedor por HTTPS (SendGrid, Brevo o Resend).', 504)), ms)),
+  ]);
+}
+
 export function crearCorreoClub(env = process.env, deps = {}) {
   const remitente = correoSolo(env.PG_CLUB_EMAIL_FROM);
   const nombre = String(env.PG_CLUB_EMAIL_NOMBRE || 'PG del Campo').trim();
@@ -80,17 +88,17 @@ export function crearCorreoClub(env = process.env, deps = {}) {
     if (!remitente) throw new ErrorCorreo('Falta configurar el correo remitente del Club (PG_CLUB_EMAIL_FROM).');
     if (!p) throw new ErrorCorreo('El envío de correo todavía no está configurado. Avisá al negocio.');
     if (p === 'resend') {
-      await pedirJson('https://api.resend.com/emails', {
+      await conLimite(pedirJson('https://api.resend.com/emails', {
         headers: { Authorization: 'Bearer ' + env.RESEND_API_KEY },
         cuerpo: { from: nombre + ' <' + remitente + '>', to: [para], subject: asunto, text: texto, html },
-      });
+      }), 25000, 'Resend');
     } else if (p === 'brevo') {
-      await pedirJson('https://api.brevo.com/v3/smtp/email', {
+      await conLimite(pedirJson('https://api.brevo.com/v3/smtp/email', {
         headers: { 'api-key': env.BREVO_API_KEY },
         cuerpo: { sender: { email: remitente, name: nombre }, to: [{ email: para }], subject: asunto, textContent: texto, htmlContent: html },
-      });
+      }), 25000, 'Brevo');
     } else if (p === 'sendgrid') {
-      await pedirJson('https://api.sendgrid.com/v3/mail/send', {
+      await conLimite(pedirJson('https://api.sendgrid.com/v3/mail/send', {
         headers: { Authorization: 'Bearer ' + env.SENDGRID_API_KEY },
         cuerpo: {
           personalizations: [{ to: [{ email: para }] }],
@@ -98,7 +106,7 @@ export function crearCorreoClub(env = process.env, deps = {}) {
           subject: asunto,
           content: [{ type: 'text/plain', value: texto }],
         },
-      });
+      }), 25000, 'SendGrid');
     } else {
       let nodemailer;
       try {
@@ -111,8 +119,11 @@ export function crearCorreoClub(env = process.env, deps = {}) {
         port: Number(env.SMTP_PORT || 587),
         secure: String(env.SMTP_SECURE || '') === 'true' || Number(env.SMTP_PORT) === 465,
         auth: { user: env.SMTP_USER, pass: env.SMTP_PASS },
+        connectionTimeout: 12000,
+        greetingTimeout: 12000,
+        socketTimeout: 20000,
       });
-      await transporte.sendMail({ from: nombre + ' <' + remitente + '>', to: para, subject: asunto, text: texto, html });
+      await conLimite(transporte.sendMail({ from: nombre + ' <' + remitente + '>', to: para, subject: asunto, text: texto, html }), 25000, 'Gmail (SMTP)');
     }
     return { ok: true, proveedor: p };
   }

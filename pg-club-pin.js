@@ -383,7 +383,7 @@ export function crearPinClub(io) {
       ultimoAcceso: 0,
       fallos: 0,
       bloqueoHasta: 0,
-      version: 33,
+      version: 34,
       alta: (c && c.alta) || 'mostrador',
     };
     const cambios = { ['club_pin_cuentas/' + limpio]: datos };
@@ -634,7 +634,7 @@ $('crear').addEventListener('click',function(){
     const dominio = remitente.indexOf('@') > -1 ? remitente.split('@').pop() : '';
     const datos = {
       ok: true,
-      version: 33,
+      version: 34,
       servicio: 'pg-club-pin',
       minutosToken: club.minutosToken,
       mostrador: club.mostradorActivo,
@@ -732,6 +732,7 @@ $('crear').addEventListener('click',function(){
         '<input name="correo" type="email" required placeholder="Correo que recibe la prueba" style="padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:14px">' +
         '<input name="clave" type="password" placeholder="Clave del negocio (opcional)" style="padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:14px">' +
         '<button type="submit" style="padding:11px 14px;border:0;border-radius:8px;background:#166534;color:#fff;font-size:14px;font-weight:700">Enviar correo de prueba</button>' +
+        '<p style="margin:0;font-size:12.5px;color:#6b7280">La prueba espera como máximo 30 segundos. Si el proveedor no contesta, la página te lo dice en vez de quedarse cargando.</p>' +
         '</form>' : '') +
       '<p style="margin:16px 0 0;font-size:13px;color:#6b7280">Para ver el último envío de un cliente, agregá al final <code>?tel=81234567</code>. Después de cambiar variables, esperá el redeploy y recargá esta página.</p>' +
       '</div></body></html>';
