@@ -130,19 +130,27 @@ function diagnosticoCorreo(vars) {
   const haySendgrid = Boolean(v('SENDGRID_API_KEY'));
   const smtpHost = v('SMTP_HOST'), smtpUser = v('SMTP_USER'), smtpPass = v('SMTP_PASS');
   const haySmtp = Boolean(smtpHost && smtpUser && smtpPass);
-  const proveedor = hayResend ? 'resend' : hayBrevo ? 'brevo' : haySendgrid ? 'sendgrid' : haySmtp ? 'smtp' : '';
+  const preferido = v('PG_CLUB_EMAIL_PROVEEDOR').toLowerCase();
+  const disponibles = { resend: hayResend, brevo: hayBrevo, sendgrid: haySendgrid, smtp: haySmtp };
+  let proveedor = '';
+  if (preferido && disponibles[preferido] !== undefined && disponibles[preferido]) proveedor = preferido;
+  else if (!preferido) proveedor = hayResend ? 'resend' : hayBrevo ? 'brevo' : haySendgrid ? 'sendgrid' : haySmtp ? 'smtp' : '';
   const remitente = soloCorreo(v('PG_CLUB_EMAIL_FROM'));
   const faltan = [];
   if (!remitente) faltan.push('PG_CLUB_EMAIL_FROM');
   if (!proveedor) {
-    const algoSmtp = Boolean(smtpHost || smtpUser || smtpPass);
-    if (algoSmtp) {
+    const pedidoSmtp = preferido === 'smtp' || (!preferido && Boolean(smtpHost || smtpUser || smtpPass));
+    if (preferido === 'resend') faltan.push('RESEND_API_KEY');
+    else if (preferido === 'brevo') faltan.push('BREVO_API_KEY');
+    else if (preferido === 'sendgrid') faltan.push('SENDGRID_API_KEY');
+    else if (pedidoSmtp) {
       if (!smtpHost) faltan.push('SMTP_HOST');
       if (!smtpUser) faltan.push('SMTP_USER');
       if (!smtpPass) faltan.push('SMTP_PASS');
     } else {
       faltan.push('SMTP_HOST', 'SMTP_USER', 'SMTP_PASS');
     }
+    if (preferido && disponibles[preferido] === undefined) faltan.push('PG_CLUB_EMAIL_PROVEEDOR (valor no válido)');
   }
   const enmascarar = (t) => {
     if (!t) return '';
@@ -150,9 +158,10 @@ function diagnosticoCorreo(vars) {
     if (i > -1) return t.slice(0, 2) + '***' + t.slice(i - 1);
     return t.slice(0, 2) + '***';
   };
-  return { proveedor, remitente, configurado: Boolean(proveedor && remitente), faltan,
+  const coincide = !smtpUser || !remitente ? true : smtpUser.toLowerCase() === remitente.toLowerCase();
+  return { proveedor, remitente, coincide, configurado: Boolean(proveedor && remitente), faltan,
     enviado: {
-      remitente: remitente ? remitente.replace(/^[^@]*@/, '***@') : '',
+      remitente: remitente ? enmascarar(remitente) : '',
       smtpHost, smtpPort: v('SMTP_PORT'), smtpSecure: v('SMTP_SECURE'),
       smtpUser: smtpUser ? enmascarar(smtpUser) : '', smtpPassLargo: smtpPass.length,
       resend: hayResend, brevo: hayBrevo, sendgrid: haySendgrid,
@@ -364,7 +373,7 @@ export function crearPinClub(io) {
       ultimoAcceso: 0,
       fallos: 0,
       bloqueoHasta: 0,
-      version: 28,
+      version: 30,
       alta: (c && c.alta) || 'mostrador',
     };
     const cambios = { ['club_pin_cuentas/' + limpio]: datos };
@@ -615,7 +624,7 @@ $('crear').addEventListener('click',function(){
     const dominio = remitente.indexOf('@') > -1 ? remitente.split('@').pop() : '';
     const datos = {
       ok: true,
-      version: 28,
+      version: 30,
       servicio: 'pg-club-pin',
       minutosToken: club.minutosToken,
       mostrador: club.mostradorActivo,
@@ -704,6 +713,7 @@ $('crear').addEventListener('click',function(){
       (ultimo && ultimo.error ? fila('Motivo', String(ultimo.error)) : '') +
       '</table>' +
       lista +
+      (d.proveedor === 'smtp' && !d.coincide ? '<p style="margin:14px 0 0;padding:12px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;font-size:13.5px;color:#991b1b"><b>Ojo:</b> el remitente y <code>SMTP_USER</code> son cuentas distintas. Gmail solo deja enviar desde la cuenta que se autentica, así que el envío va a fallar. Poné en <code>PG_CLUB_EMAIL_FROM</code> la misma dirección de <code>SMTP_USER</code>.</p>' : '') +
       (club.pruebaCorreoActiva ? '<h2 style="font-size:15px;margin:22px 0 8px">Probar el correo</h2>' +
         '<p style="margin:0 0 10px;font-size:13.5px;color:#4b5563">Manda un correo de verdad a la dirección que escribas. Si Gmail lo rechaza, acá aparece el motivo exacto.</p>' +
         '<form method="post" action="/club/pin/correo/prueba" style="display:flex;flex-direction:column;gap:8px">' +

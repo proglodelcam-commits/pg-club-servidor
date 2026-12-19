@@ -49,10 +49,20 @@ export function crearCorreoClub(env = process.env, deps = {}) {
   const nombre = String(env.PG_CLUB_EMAIL_NOMBRE || 'PG del Campo').trim();
 
   function proveedor() {
-    if (env.RESEND_API_KEY) return 'resend';
-    if (env.BREVO_API_KEY) return 'brevo';
-    if (env.SENDGRID_API_KEY) return 'sendgrid';
-    if (env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS) return 'smtp';
+    // Si el negocio elige uno con PG_CLUB_EMAIL_PROVEEDOR, se respeta ese
+    // (siempre que este completo). Sirve para no borrar claves viejas.
+    const preferido = String(env.PG_CLUB_EMAIL_PROVEEDOR || '').trim().toLowerCase();
+    const listo = {
+      resend: Boolean(env.RESEND_API_KEY),
+      brevo: Boolean(env.BREVO_API_KEY),
+      sendgrid: Boolean(env.SENDGRID_API_KEY),
+      smtp: Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS),
+    };
+    if (preferido && listo[preferido]) return preferido;
+    if (listo.resend) return 'resend';
+    if (listo.brevo) return 'brevo';
+    if (listo.sendgrid) return 'sendgrid';
+    if (listo.smtp) return 'smtp';
     return '';
   }
 
