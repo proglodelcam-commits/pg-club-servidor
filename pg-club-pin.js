@@ -165,6 +165,7 @@ function diagnosticoCorreo(vars) {
       smtpHost, smtpPort: v('SMTP_PORT'), smtpSecure: v('SMTP_SECURE'),
       smtpUser: smtpUser ? enmascarar(smtpUser) : '', smtpPassLargo: smtpPass.length,
       resend: hayResend, brevo: hayBrevo, sendgrid: haySendgrid,
+      claveNegocioLargo: v('PG_CLUB_ADMIN_KEY').length,
     } };
 }
 
@@ -178,6 +179,7 @@ export function crearPinClub(io) {
   const bloqueoBase = 15;
   const porIp = new Map();
   const porTel = new Map();
+  const porPrueba = new Map();
 
   function limitar(mapa, clave, maximo, ventanaMs) {
     const ahora = clock();
@@ -332,9 +334,17 @@ export function crearPinClub(io) {
   // si el proveedor lo rechaza. Solo con la clave del negocio.
   async function probarEnvio({ para, clave }, ip) {
     limitarIp(ip);
-    if (!claveAdmin) throw error('La prueba de correo no está habilitada. Cargá PG_CLUB_ADMIN_KEY en el servicio del Club.', 503);
-    if (!claveOk(clave)) throw error('La clave del negocio no es correcta. Esa clave es la que cargaste en Render como PG_CLUB_ADMIN_KEY; no es la contraseña de Gmail ni la del correo.', 401);
     const destino = normalizarCorreo(para);
+    const remitente = soloCorreo(env.PG_CLUB_EMAIL_FROM).toLowerCase();
+    const esRemitente = Boolean(remitente) && destino.toLowerCase() === remitente;
+    // Sin la clave del negocio solo se permite probar contra el propio
+    // remitente (sirve para verificar Gmail sin exponer un envio libre).
+    if (!claveOk(clave)) {
+      if (!esRemitente) {
+        throw error('La clave del negocio no es correcta. Esa clave es la que cargaste en Render como PG_CLUB_ADMIN_KEY; no es la contraseña de Gmail ni la del correo. Si no la tenés a mano, mandá la prueba al correo del negocio (' + (remitente || 'el remitente') + ') y no hace falta clave.', 401);
+      }
+      limitar(porPrueba, 'ip:' + String(ip || 'local'), 3, 60 * MINUTO);
+    }
     const p = typeof correo.proveedor === 'function' ? correo.proveedor() : '';
     if (!p) throw error('No hay proveedor de correo cargado. Completá SMTP_HOST, SMTP_USER y SMTP_PASS (o una clave API) y esperá el redeploy.', 400);
     try {
@@ -347,7 +357,7 @@ export function crearPinClub(io) {
     } catch (e) {
       throw error('El proveedor rechazó el envío: ' + String((e && e.message) || 'sin más datos') + '. Revisá usuario, contraseña de aplicación y que el remitente sea la misma cuenta.', 502);
     }
-    return { ok: true, proveedor: p, para: mascaraCorreo(destino) };
+    return { ok: true, proveedor: p, para: mascaraCorreo(destino), sinClave: !claveOk(clave) };
   }
 
   async function mostrador({ tel, pin, correo: correoDicho, clave }, ip) {
@@ -373,7 +383,7 @@ export function crearPinClub(io) {
       ultimoAcceso: 0,
       fallos: 0,
       bloqueoHasta: 0,
-      version: 32,
+      version: 33,
       alta: (c && c.alta) || 'mostrador',
     };
     const cambios = { ['club_pin_cuentas/' + limpio]: datos };
@@ -503,7 +513,7 @@ export function crearPinClub(io) {
     return resumen(cuerpo.t, c.nombre);
   }
 
-  return { estado, crearIniciar, crearConfirmar, entrar, recuperarIniciar, recuperarConfirmar, mostrador, probarEnvio, tarjeta, firmador, resumen, minutosToken, mostradorActivo: Boolean(claveAdmin), pruebaCorreoActiva: Boolean(claveAdmin) };
+  return { estado, crearIniciar, crearConfirmar, entrar, recuperarIniciar, recuperarConfirmar, mostrador, probarEnvio, tarjeta, firmador, resumen, minutosToken, mostradorActivo: Boolean(claveAdmin), pruebaCorreoActiva: true };
 }
 
 export function instalarPinClub(app, io) {
@@ -624,7 +634,7 @@ $('crear').addEventListener('click',function(){
     const dominio = remitente.indexOf('@') > -1 ? remitente.split('@').pop() : '';
     const datos = {
       ok: true,
-      version: 32,
+      version: 33,
       servicio: 'pg-club-pin',
       minutosToken: club.minutosToken,
       mostrador: club.mostradorActivo,
@@ -709,6 +719,7 @@ $('crear').addEventListener('click',function(){
       fila('RESEND_API_KEY', d.enviado.resend ? si : no) +
       fila('BREVO_API_KEY', d.enviado.brevo ? si : no) +
       fila('SENDGRID_API_KEY', d.enviado.sendgrid ? si : no) +
+      fila('Clave del negocio', d.enviado.claveNegocioLargo ? si + ' (' + d.enviado.claveNegocioLargo + ' caracteres)' : no) +
       (ultimo ? fila('Último intento', (ultimo.ok ? '<b style="color:#15803d">Enviado</b>' : '<b style="color:#b91c1c">Falló</b>') + (cuando ? ' · ' + cuando : '') + (ultimo.correo ? ' · ' + ultimo.correo : '')) : '') +
       (ultimo && ultimo.error ? fila('Motivo', String(ultimo.error)) : '') +
       '</table>' +
@@ -716,10 +727,10 @@ $('crear').addEventListener('click',function(){
       (d.proveedor === 'smtp' && !d.coincide ? '<p style="margin:14px 0 0;padding:12px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;font-size:13.5px;color:#991b1b"><b>Ojo:</b> el remitente y <code>SMTP_USER</code> son cuentas distintas. Gmail solo deja enviar desde la cuenta que se autentica, así que el envío va a fallar. Poné en <code>PG_CLUB_EMAIL_FROM</code> la misma dirección de <code>SMTP_USER</code>.</p>' : '') +
       (club.pruebaCorreoActiva ? '<h2 style="font-size:15px;margin:22px 0 8px">Probar el correo</h2>' +
         '<p style="margin:0 0 10px;font-size:13.5px;color:#4b5563">Manda un correo de verdad a la dirección que escribas. Si Gmail lo rechaza, acá aparece el motivo exacto.</p>' +
-        '<p style="margin:0 0 10px;font-size:13px;color:#6b7280">El primer campo es el correo que recibe la prueba. El segundo es la <b>clave del negocio</b> (la que está en Render como PG_CLUB_ADMIN_KEY), no la contraseña de Gmail.</p>' +
+        '<p style="margin:0 0 10px;font-size:13px;color:#6b7280">El primer campo es el correo que recibe la prueba. El segundo es la <b>clave del negocio</b> (PG_CLUB_ADMIN_KEY en Render), no la contraseña de Gmail. <b>Si mandás la prueba al mismo correo del negocio, podés dejar la clave vacía.</b></p>' +
         '<form method="post" action="/club/pin/correo/prueba" style="display:flex;flex-direction:column;gap:8px">' +
         '<input name="correo" type="email" required placeholder="Correo que recibe la prueba" style="padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:14px">' +
-        '<input name="clave" type="password" required placeholder="Clave del negocio, no la de Gmail" style="padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:14px">' +
+        '<input name="clave" type="password" placeholder="Clave del negocio (opcional)" style="padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:14px">' +
         '<button type="submit" style="padding:11px 14px;border:0;border-radius:8px;background:#166534;color:#fff;font-size:14px;font-weight:700">Enviar correo de prueba</button>' +
         '</form>' : '') +
       '<p style="margin:16px 0 0;font-size:13px;color:#6b7280">Para ver el último envío de un cliente, agregá al final <code>?tel=81234567</code>. Después de cambiar variables, esperá el redeploy y recargá esta página.</p>' +
