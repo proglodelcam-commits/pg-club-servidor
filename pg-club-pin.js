@@ -355,7 +355,8 @@ export function crearPinClub(io) {
         html: '<p>Este es un correo de prueba del <b>Club</b>.</p><p>Si lo ves, el envío de códigos para el PIN ya funciona.</p>',
       });
     } catch (e) {
-      throw error('El proveedor rechazó el envío: ' + String((e && e.message) || 'sin más datos') + '. Revisá usuario, contraseña de aplicación y que el remitente sea la misma cuenta.', 502);
+      if (e && e.status) throw error(e.message, e.status);
+      throw error('El proveedor rechazó el envío: ' + String((e && e.message) || 'sin más datos'), 502);
     }
     return { ok: true, proveedor: p, para: mascaraCorreo(destino), sinClave: !claveOk(clave) };
   }
@@ -383,7 +384,7 @@ export function crearPinClub(io) {
       ultimoAcceso: 0,
       fallos: 0,
       bloqueoHasta: 0,
-      version: 34,
+      version: 37,
       alta: (c && c.alta) || 'mostrador',
     };
     const cambios = { ['club_pin_cuentas/' + limpio]: datos };
@@ -399,6 +400,37 @@ export function crearPinClub(io) {
     const existente = await cuenta(limpio);
     if (existente) throw error('Ese WhatsApp ya tiene un PIN. Entrá con tu PIN o usá "Olvidé mi PIN".', 409);
     return enviarCodigo(limpio, c, 'crear', ip);
+  }
+
+  // Crear el PIN sin correo: WhatsApp + PIN (elegido dos veces).
+  // La recuperacion se hace en el mostrador.
+  async function crearDirecto({ tel, pin }, ip) {
+    limitarIp(ip);
+    const limpio = validarTel(limpiarTel(tel));
+    const nuevoPin = validarPin(pin);
+    if (await cuenta(limpio)) throw error('Ese WhatsApp ya tiene un PIN. Entrá con tu PIN.', 409);
+    const sal = randomBytes(16).toString('hex');
+    const ahora = clock();
+    await patch('', {
+      ['club_pin_cuentas/' + limpio]: {
+        tel: limpio,
+        correo: '',
+        correoHash: '',
+        pinSalt: sal,
+        pinHash: hashearPin(nuevoPin, sal),
+        pinAlg: 'scrypt-16384-8-1',
+        creado: ahora,
+        actualizado: ahora,
+        ultimoAcceso: ahora,
+        fallos: 0,
+        bloqueoHasta: 0,
+        alta: 'directo',
+        version: 37,
+      },
+      ['club_pin_pendientes/' + limpio]: null,
+    });
+    const pase = firmador.firmar(limpio, minutosToken);
+    return { ok: true, token: pase.token, expira: pase.expira, tarjeta: await resumen(limpio) };
   }
 
   async function crearConfirmar({ tel, codigo, pin }, ip) {
@@ -513,7 +545,7 @@ export function crearPinClub(io) {
     return resumen(cuerpo.t, c.nombre);
   }
 
-  return { estado, crearIniciar, crearConfirmar, entrar, recuperarIniciar, recuperarConfirmar, mostrador, probarEnvio, tarjeta, firmador, resumen, minutosToken, mostradorActivo: Boolean(claveAdmin), pruebaCorreoActiva: true };
+  return { estado, crearDirecto, crearIniciar, crearConfirmar, entrar, recuperarIniciar, recuperarConfirmar, mostrador, probarEnvio, tarjeta, firmador, resumen, minutosToken, mostradorActivo: Boolean(claveAdmin), pruebaCorreoActiva: true };
 }
 
 export function instalarPinClub(app, io) {
@@ -543,6 +575,7 @@ export function instalarPinClub(app, io) {
   };
 
   app.post('/club/pin/estado', ruta(club.estado));
+  app.post('/club/pin/crear/directo', ruta(club.crearDirecto));
   app.post('/club/pin/crear/iniciar', ruta(club.crearIniciar));
   app.post('/club/pin/crear/confirmar', ruta(club.crearConfirmar));
   app.post('/club/pin/entrar', ruta(club.entrar));
@@ -634,7 +667,7 @@ $('crear').addEventListener('click',function(){
     const dominio = remitente.indexOf('@') > -1 ? remitente.split('@').pop() : '';
     const datos = {
       ok: true,
-      version: 34,
+      version: 37,
       servicio: 'pg-club-pin',
       minutosToken: club.minutosToken,
       mostrador: club.mostradorActivo,

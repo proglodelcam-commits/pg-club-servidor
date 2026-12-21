@@ -53,6 +53,15 @@ function pedirJson(url, { method = 'POST', headers = {}, cuerpo } = {}) {
   });
 }
 
+// Traduce los rechazos de SendGrid a algo accionable.
+export function explicarSendGrid(texto) {
+  const t = String(texto || '');
+  if (/HTTP 401/.test(t)) return new ErrorCorreo('SendGrid rechazó la clave API (401). La SENDGRID_API_KEY no es válida o no tiene permiso de envío (Mail Send). Generá una nueva en sendgrid.com, Settings, API Keys.', 502);
+  if (/HTTP 403/.test(t)) return new ErrorCorreo('SendGrid rechazó el remitente (403). La dirección de PG_CLUB_EMAIL_FROM no está verificada en SendGrid: entrá a Settings, Sender Authentication y verificá ese correo como Single Sender.', 502);
+  if (/HTTP 400/.test(t)) return new ErrorCorreo('SendGrid no aceptó el envío (400). Revisá que PG_CLUB_EMAIL_FROM sea un correo real y que el destinatario esté bien escrito.', 502);
+  return null;
+}
+
 // Ningun envio puede quedar colgado: si el proveedor no contesta, se corta.
 function conLimite(promesa, ms, que) {
   return Promise.race([
@@ -98,15 +107,23 @@ export function crearCorreoClub(env = process.env, deps = {}) {
         cuerpo: { sender: { email: remitente, name: nombre }, to: [{ email: para }], subject: asunto, textContent: texto, htmlContent: html },
       }), 25000, 'Brevo');
     } else if (p === 'sendgrid') {
-      await conLimite(pedirJson('https://api.sendgrid.com/v3/mail/send', {
-        headers: { Authorization: 'Bearer ' + env.SENDGRID_API_KEY },
-        cuerpo: {
-          personalizations: [{ to: [{ email: para }] }],
-          from: { email: remitente, name: nombre },
-          subject: asunto,
-          content: [{ type: 'text/plain', value: texto }],
-        },
-      }), 25000, 'SendGrid');
+      try {
+        await conLimite(pedirJson('https://api.sendgrid.com/v3/mail/send', {
+          headers: { Authorization: 'Bearer ' + env.SENDGRID_API_KEY },
+          cuerpo: {
+            personalizations: [{ to: [{ email: para }] }],
+            from: { email: remitente, name: nombre },
+            subject: asunto,
+            content: [{ type: 'text/plain', value: texto }],
+          },
+        }), 25000, 'SendGrid');
+      } catch (e) {
+        if (e && e.status === 504) throw e;
+        const t = String((e && e.message) || '');
+        const explicado = explicarSendGrid(t);
+        if (explicado) throw explicado;
+        throw new ErrorCorreo('SendGrid no pudo enviar: ' + t, 502);
+      }
     } else {
       let nodemailer;
       try {
@@ -123,7 +140,22 @@ export function crearCorreoClub(env = process.env, deps = {}) {
         greetingTimeout: 12000,
         socketTimeout: 20000,
       });
-      await conLimite(transporte.sendMail({ from: nombre + ' <' + remitente + '>', to: para, subject: asunto, text: texto, html }), 25000, 'Gmail (SMTP)');
+      try {
+        await conLimite(transporte.sendMail({ from: nombre + ' <' + remitente + '>', to: para, subject: asunto, text: texto, html }), 25000, 'Gmail (SMTP)');
+      } catch (e) {
+        if (e && e.status) throw e;
+        const t = String((e && e.message) || '');
+        if (/timeout|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ESOCKET|ECONNRESET/i.test(t)) {
+          throw new ErrorCorreo('No se pudo conectar con ' + env.SMTP_HOST + ':' + (env.SMTP_PORT || 587) + ' (tiempo agotado). Lo más probable es que el hosting esté bloqueando el puerto de correo. Probá SMTP_PORT=465 con SMTP_SECURE=true, o cambiá a un proveedor por HTTPS (SendGrid, Brevo o Resend).', 504);
+        }
+        if (/535|EAUTH|Invalid login|Username and Password not accepted/i.test(t)) {
+          throw new ErrorCorreo('Gmail rechazó el usuario o la contraseña (535). SMTP_PASS tiene que ser la contraseña de aplicación de 16 letras de la misma cuenta que SMTP_USER.', 502);
+        }
+        if (/550|553|sender|not permitted|from address/i.test(t)) {
+          throw new ErrorCorreo('El remitente fue rechazado (550/553). PG_CLUB_EMAIL_FROM tiene que ser exactamente la misma cuenta que SMTP_USER.', 502);
+        }
+        throw new ErrorCorreo('Gmail no pudo enviar: ' + t, 502);
+      }
     }
     return { ok: true, proveedor: p };
   }
