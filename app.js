@@ -19,15 +19,15 @@ export function crearAppClub(io,env=process.env){
  clubIO.wallet=crearWalletFirmado(clubIO);clubIO.clubPublico=instalarClubPublico(app,clubIO);instalarPedidosClub(app,clubIO);
  // Acceso con PIN de 4 digitos (cuenta = WhatsApp registrado, correo solo para crear/recuperar).
  instalarPinClub(app,clubIO);
- app.get('/salud',(req,res)=>res.json({ok:true,version:39,servicio:'pg-club-independiente',build:'V39 · Club: correo por EmailJS (HTTPS) y base con tiempo limite'}));
+ app.get('/salud',(req,res)=>res.json({ok:true,version:40,servicio:'pg-club-independiente',build:'V40 · Club: escritura en raiz arreglada (PIN simple y pedidos) + EmailJS'}));
  // La pantalla de la Tarjeta (index.html) se sirve en la raiz, igual que en la tienda.
  app.get('/',(req,res)=>{
   if(fs.existsSync(PAGINA))return res.sendFile(PAGINA);
-  res.json({servicio:'PG Club independiente',version:39,salud:'/salud',pin:'/club/pin/salud',nota:'Falta index.html en la raiz del servidor.'});
+  res.json({servicio:'PG Club independiente',version:40,salud:'/salud',pin:'/club/pin/salud',nota:'Falta index.html en la raiz del servidor.'});
  });
  app.get('/index.html',(req,res)=>fs.existsSync(PAGINA)?res.sendFile(PAGINA):res.redirect('/'));
  // Datos del servicio en JSON (antes estaban en la raiz).
- app.get('/info',(req,res)=>res.json({servicio:'PG Club independiente',version:39,salud:'/salud',pin:'/club/pin/salud'}));
+ app.get('/info',(req,res)=>res.json({servicio:'PG Club independiente',version:40,salud:'/salud',pin:'/club/pin/salud'}));
  // Diagnostico de la base: dice si responde y que variable falta.
  app.get('/club/pin/db',async(req,res)=>{
   const vars=process.env;let host='';try{host=new URL(String(vars.FIREBASE_DB_URL||'')).host;}catch(e){host=String(vars.FIREBASE_DB_URL||'');}
@@ -35,7 +35,9 @@ export function crearAppClub(io,env=process.env){
   try{
    if(typeof io.probar!=='function')throw Error('Esta version no trae la prueba de base de datos.');
    await io.probar();
-   res.json({ok:true,credencial,faltan:credencial?[]:['FIREBASE_SERVICE_ACCOUNT_JSON'],db:host});
+   let escritura=null;
+   if(typeof io.probarEscritura==='function'){try{await io.probarEscritura();escritura=true;}catch(e){throw Error('La base lee bien pero no deja escribir: '+String((e&&e.message)||e));}}
+   res.json({ok:true,credencial,faltan:credencial?[]:['FIREBASE_SERVICE_ACCOUNT_JSON'],db:host,lectura:true,escritura});
   }catch(e){
    res.status(503).json({ok:false,credencial,faltan:credencial?[]:['FIREBASE_SERVICE_ACCOUNT_JSON'],db:host,error:String((e&&e.message)||e)});
   }

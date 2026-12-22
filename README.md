@@ -125,3 +125,11 @@ crear PIN, entrar, PIN incorrecto, recuperar y tarjeta con estrellas).
 
 El negocio puede reiniciar su PIN borrando `club_pin_cuentas/{whatsapp}` y
 `club_pin_correos/{hashCorreo}` desde el Panel de administración (Firebase).
+
+## Historial corto
+
+- **V38**: base de datos con tiempo máximo de 10 s y página `/club/pin/db`.
+- **V39**: correo por EmailJS (HTTPS), con prioridad sobre SendGrid.
+- **V40**: se arregla la escritura en la raíz de la base (`db.ref('')` no existe:
+  se usa `db.ref('/')`). Eso rompía crear el PIN (con código y simple), recuperar
+  y registrar pedidos. `/club/pin/db` ahora también prueba escritura.

@@ -395,7 +395,7 @@ export function crearPinClub(io) {
       ultimoAcceso: 0,
       fallos: 0,
       bloqueoHasta: 0,
-      version: 39,
+      version: 40,
       alta: (c && c.alta) || 'mostrador',
     };
     const cambios = { ['club_pin_cuentas/' + limpio]: datos };
@@ -436,7 +436,7 @@ export function crearPinClub(io) {
         fallos: 0,
         bloqueoHasta: 0,
         alta: 'directo',
-        version: 39,
+        version: 40,
       },
       ['club_pin_pendientes/' + limpio]: null,
     });
@@ -678,7 +678,7 @@ $('crear').addEventListener('click',function(){
     const dominio = remitente.indexOf('@') > -1 ? remitente.split('@').pop() : '';
     const datos = {
       ok: true,
-      version: 39,
+      version: 40,
       servicio: 'pg-club-pin',
       minutosToken: club.minutosToken,
       mostrador: club.mostradorActivo,
