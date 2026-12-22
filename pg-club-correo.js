@@ -5,6 +5,7 @@
 //   1) RESEND_API_KEY            + PG_CLUB_EMAIL_FROM
 //   2) BREVO_API_KEY             + PG_CLUB_EMAIL_FROM
 //   3) SENDGRID_API_KEY          + PG_CLUB_EMAIL_FROM
+//   0) EMAILJS_SERVICE_ID/TEMPLATE_ID/PUBLIC_KEY/PRIVATE_KEY (HTTPS)
 //   4) SMTP_HOST/SMTP_PORT/SMTP_USER/SMTP_PASS + PG_CLUB_EMAIL_FROM (nodemailer)
 import http from 'node:http';
 import https from 'node:https';
@@ -41,13 +42,13 @@ function pedirJson(url, { method = 'POST', headers = {}, cuerpo } = {}) {
         res.setEncoding('utf8');
         res.on('data', (c) => (d += c));
         res.on('end', () => {
-          if (res.statusCode < 200 || res.statusCode >= 300) return reject(ErrorCorreo('El proveedor de correo rechazó el envío (HTTP ' + res.statusCode + ').', 502));
+          if (res.statusCode < 200 || res.statusCode >= 300) return reject(new ErrorCorreo('El proveedor de correo rechazó el envío (HTTP ' + res.statusCode + ').', 502));
           resolve(d ? JSON.parse(d) : {});
         });
       }
     );
-    req.on('error', () => reject(ErrorCorreo('No se pudo conectar con el proveedor de correo.', 502)));
-    req.on('timeout', () => req.destroy(ErrorCorreo('El proveedor de correo no respondió a tiempo.', 504)));
+    req.on('error', () => reject(new ErrorCorreo('No se pudo conectar con el proveedor de correo.', 502)));
+    req.on('timeout', () => req.destroy(new ErrorCorreo('El proveedor de correo no respondió a tiempo.', 504)));
     if (datos) req.write(datos);
     req.end();
   });
@@ -79,12 +80,14 @@ export function crearCorreoClub(env = process.env, deps = {}) {
     // (siempre que este completo). Sirve para no borrar claves viejas.
     const preferido = String(env.PG_CLUB_EMAIL_PROVEEDOR || '').trim().toLowerCase();
     const listo = {
+      emailjs: Boolean(env.EMAILJS_SERVICE_ID && env.EMAILJS_TEMPLATE_ID && env.EMAILJS_PUBLIC_KEY && env.EMAILJS_PRIVATE_KEY),
       resend: Boolean(env.RESEND_API_KEY),
       brevo: Boolean(env.BREVO_API_KEY),
       sendgrid: Boolean(env.SENDGRID_API_KEY),
       smtp: Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS),
     };
     if (preferido && listo[preferido]) return preferido;
+    if (listo.emailjs) return 'emailjs';
     if (listo.resend) return 'resend';
     if (listo.brevo) return 'brevo';
     if (listo.sendgrid) return 'sendgrid';
@@ -92,11 +95,33 @@ export function crearCorreoClub(env = process.env, deps = {}) {
     return '';
   }
 
-  async function enviar({ para, asunto, texto, html }) {
+  async function enviar({ para, asunto, texto, html, codigo, nombreCliente }) {
     const p = proveedor();
     if (!remitente) throw new ErrorCorreo('Falta configurar el correo remitente del Club (PG_CLUB_EMAIL_FROM).');
     if (!p) throw new ErrorCorreo('El envío de correo todavía no está configurado. Avisá al negocio.');
-    if (p === 'resend') {
+    if (p === 'emailjs') {
+      let r;
+      try {
+        r = await (deps.fetch || fetch)('https://api.emailjs.com/api/v1.0/email/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            service_id: env.EMAILJS_SERVICE_ID,
+            template_id: env.EMAILJS_TEMPLATE_ID,
+            user_id: env.EMAILJS_PUBLIC_KEY,
+            accessToken: env.EMAILJS_PRIVATE_KEY,
+            template_params: { to_name: nombreCliente || 'cliente', to_email: para, codigo_pin: codigo || 'PRUEBA' },
+          }),
+          signal: AbortSignal.timeout(15000),
+        });
+      } catch {
+        throw new ErrorCorreo('No se pudo conectar con EmailJS.', 502);
+      }
+      if (!r.ok) {
+        const motivo = (await r.text().catch(() => '')).slice(0, 200);
+        throw new ErrorCorreo('EmailJS rechazó el envío (HTTP ' + r.status + '): ' + motivo, 502);
+      }
+    } else if (p === 'resend') {
       await conLimite(pedirJson('https://api.resend.com/emails', {
         headers: { Authorization: 'Bearer ' + env.RESEND_API_KEY },
         cuerpo: { from: nombre + ' <' + remitente + '>', to: [para], subject: asunto, text: texto, html },

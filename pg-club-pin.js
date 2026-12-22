@@ -128,19 +128,22 @@ function diagnosticoCorreo(vars) {
   const hayResend = Boolean(v('RESEND_API_KEY'));
   const hayBrevo = Boolean(v('BREVO_API_KEY'));
   const haySendgrid = Boolean(v('SENDGRID_API_KEY'));
+  const faltanEmailjs = ['EMAILJS_SERVICE_ID', 'EMAILJS_TEMPLATE_ID', 'EMAILJS_PUBLIC_KEY', 'EMAILJS_PRIVATE_KEY'].filter((n) => !v(n));
+  const hayEmailjs = faltanEmailjs.length === 0;
   const smtpHost = v('SMTP_HOST'), smtpUser = v('SMTP_USER'), smtpPass = v('SMTP_PASS');
   const haySmtp = Boolean(smtpHost && smtpUser && smtpPass);
   const preferido = v('PG_CLUB_EMAIL_PROVEEDOR').toLowerCase();
-  const disponibles = { resend: hayResend, brevo: hayBrevo, sendgrid: haySendgrid, smtp: haySmtp };
+  const disponibles = { emailjs: hayEmailjs, resend: hayResend, brevo: hayBrevo, sendgrid: haySendgrid, smtp: haySmtp };
   let proveedor = '';
   if (preferido && disponibles[preferido] !== undefined && disponibles[preferido]) proveedor = preferido;
-  else if (!preferido) proveedor = hayResend ? 'resend' : hayBrevo ? 'brevo' : haySendgrid ? 'sendgrid' : haySmtp ? 'smtp' : '';
+  else if (!preferido) proveedor = hayEmailjs ? 'emailjs' : hayResend ? 'resend' : hayBrevo ? 'brevo' : haySendgrid ? 'sendgrid' : haySmtp ? 'smtp' : '';
   const remitente = soloCorreo(v('PG_CLUB_EMAIL_FROM'));
   const faltan = [];
   if (!remitente) faltan.push('PG_CLUB_EMAIL_FROM');
   if (!proveedor) {
     const pedidoSmtp = preferido === 'smtp' || (!preferido && Boolean(smtpHost || smtpUser || smtpPass));
-    if (preferido === 'resend') faltan.push('RESEND_API_KEY');
+    if (preferido === 'emailjs') faltan.push(...faltanEmailjs);
+    else if (preferido === 'resend') faltan.push('RESEND_API_KEY');
     else if (preferido === 'brevo') faltan.push('BREVO_API_KEY');
     else if (preferido === 'sendgrid') faltan.push('SENDGRID_API_KEY');
     else if (pedidoSmtp) {
@@ -164,7 +167,7 @@ function diagnosticoCorreo(vars) {
       remitente: remitente ? enmascarar(remitente) : '',
       smtpHost, smtpPort: v('SMTP_PORT'), smtpSecure: v('SMTP_SECURE'),
       smtpUser: smtpUser ? enmascarar(smtpUser) : '', smtpPassLargo: smtpPass.length,
-      resend: hayResend, brevo: hayBrevo, sendgrid: haySendgrid,
+      emailjs: hayEmailjs, resend: hayResend, brevo: hayBrevo, sendgrid: haySendgrid,
       claveNegocioLargo: v('PG_CLUB_ADMIN_KEY').length,
     } };
 }
@@ -268,7 +271,8 @@ export function crearPinClub(io) {
       error: '',
     };
     try {
-      await correo.enviar({ para: correoDestino, asunto: mensaje.asunto, texto: mensaje.texto, html: mensaje.html });
+      const nombreCliente = String((await get('clientes/' + tel + '/nombre')) || '').split(' ')[0].slice(0, 40);
+      await correo.enviar({ para: correoDestino, asunto: mensaje.asunto, texto: mensaje.texto, html: mensaje.html, codigo, nombreCliente });
       registro.ok = true;
     } catch (e) {
       registro.error = String((e && e.message) || 'No se pudo enviar el correo.');
@@ -749,6 +753,7 @@ $('crear').addEventListener('click',function(){
       fila('SMTP_SECURE', d.enviado.smtpSecure || no) +
       fila('SMTP_USER', d.enviado.smtpUser || no) +
       fila('SMTP_PASS', d.enviado.smtpPassLargo ? si + ' (' + d.enviado.smtpPassLargo + ' caracteres)' : no) +
+      fila('EmailJS (4 variables)', d.enviado.emailjs ? si : no) +
       fila('RESEND_API_KEY', d.enviado.resend ? si : no) +
       fila('BREVO_API_KEY', d.enviado.brevo ? si : no) +
       fila('SENDGRID_API_KEY', d.enviado.sendgrid ? si : no) +
