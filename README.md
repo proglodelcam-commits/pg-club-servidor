@@ -65,6 +65,7 @@ y el correo (`PG_CLUB_EMAIL_FROM` + un proveedor).
 | `PG_CLUB_EMAIL_FROM` | Remitente del correo (debe estar validado en el proveedor). |
 | `PG_CLUB_EMAIL_NOMBRE` | Nombre visible del remitente. |
 | `RESEND_API_KEY` / `BREVO_API_KEY` / `SENDGRID_API_KEY` | Proveedor de correo por API. |
+| `EMAILJS_SERVICE_ID` / `EMAILJS_TEMPLATE_ID` / `EMAILJS_PUBLIC_KEY` / `EMAILJS_PRIVATE_KEY` | Proveedor EmailJS por HTTPS. Tiene prioridad sobre SendGrid. |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` | Alternativa por SMTP (nodemailer). |
 | `PG_CLUB_ALLOWED_ORIGINS` | Dominios permitidos por CORS, separados por coma. |
 
@@ -73,6 +74,28 @@ Generar la clave:
 ```bash
 node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 ```
+
+## Correo con EmailJS (V39)
+
+EmailJS manda el correo por HTTPS usando una plantilla hecha en su panel, así que
+no depende de SMTP (que Render bloquea) ni de un remitente propio.
+
+1. En EmailJS: **Email Services** → conectar el correo → copiar el **Service ID**.
+2. **Email Templates** → crear una plantilla con:
+   - **To Email:** `{{to_email}}`
+   - **Subject:** `{{subject}}`
+   - Cuerpo: `{{message}}` (texto) o `{{html}}`; el código va en `{{code}}` y los minutos en `{{minutes}}`.
+   - Copiar el **Template ID**.
+3. **Account → General → API Keys:** copiar **Public Key** y **Private Key**.
+4. **Account → Security:** activar **Allow EmailJS API for non-browser applications**
+   (sin esto, el servidor recibe un 403).
+5. En Render, cargar `EMAILJS_SERVICE_ID`, `EMAILJS_TEMPLATE_ID`,
+   `EMAILJS_PUBLIC_KEY` y `EMAILJS_PRIVATE_KEY`. No hace falta tocar
+   `SENDGRID_API_KEY` ni `PG_CLUB_EMAIL_PROVEEDOR`: si EmailJS está completo, se usa solo.
+
+El plan gratuito de EmailJS permite **200 correos por mes** y **1 por segundo**.
+El diagnóstico queda en `/club/pin/correo` y la prueba real en
+`/club/pin/correo/prueba`.
 
 ## Seguridad implementada
 

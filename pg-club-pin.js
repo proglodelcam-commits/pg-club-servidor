@@ -128,23 +128,29 @@ function diagnosticoCorreo(vars) {
   const hayResend = Boolean(v('RESEND_API_KEY'));
   const hayBrevo = Boolean(v('BREVO_API_KEY'));
   const haySendgrid = Boolean(v('SENDGRID_API_KEY'));
-  const faltanEmailjs = ['EMAILJS_SERVICE_ID', 'EMAILJS_TEMPLATE_ID', 'EMAILJS_PUBLIC_KEY', 'EMAILJS_PRIVATE_KEY'].filter((n) => !v(n));
-  const hayEmailjs = faltanEmailjs.length === 0;
   const smtpHost = v('SMTP_HOST'), smtpUser = v('SMTP_USER'), smtpPass = v('SMTP_PASS');
   const haySmtp = Boolean(smtpHost && smtpUser && smtpPass);
+  const ejServicio = v('EMAILJS_SERVICE_ID'), ejPlantilla = v('EMAILJS_TEMPLATE_ID');
+  const ejPublica = v('EMAILJS_PUBLIC_KEY'), ejPrivada = v('EMAILJS_PRIVATE_KEY');
+  const hayEmailjs = Boolean(ejServicio && ejPlantilla && ejPublica);
   const preferido = v('PG_CLUB_EMAIL_PROVEEDOR').toLowerCase();
-  const disponibles = { emailjs: hayEmailjs, resend: hayResend, brevo: hayBrevo, sendgrid: haySendgrid, smtp: haySmtp };
+  const disponibles = { resend: hayResend, brevo: hayBrevo, emailjs: hayEmailjs, sendgrid: haySendgrid, smtp: haySmtp };
   let proveedor = '';
   if (preferido && disponibles[preferido] !== undefined && disponibles[preferido]) proveedor = preferido;
-  else if (!preferido) proveedor = hayEmailjs ? 'emailjs' : hayResend ? 'resend' : hayBrevo ? 'brevo' : haySendgrid ? 'sendgrid' : haySmtp ? 'smtp' : '';
+  else if (!preferido) proveedor = hayResend ? 'resend' : hayBrevo ? 'brevo' : hayEmailjs ? 'emailjs' : haySendgrid ? 'sendgrid' : haySmtp ? 'smtp' : '';
   const remitente = soloCorreo(v('PG_CLUB_EMAIL_FROM'));
   const faltan = [];
-  if (!remitente) faltan.push('PG_CLUB_EMAIL_FROM');
+  // EmailJS no usa remitente propio: el "De" lo pone la plantilla del panel.
+  if (!remitente && proveedor !== 'emailjs') faltan.push('PG_CLUB_EMAIL_FROM');
   if (!proveedor) {
     const pedidoSmtp = preferido === 'smtp' || (!preferido && Boolean(smtpHost || smtpUser || smtpPass));
-    if (preferido === 'emailjs') faltan.push(...faltanEmailjs);
-    else if (preferido === 'resend') faltan.push('RESEND_API_KEY');
+    if (preferido === 'resend') faltan.push('RESEND_API_KEY');
     else if (preferido === 'brevo') faltan.push('BREVO_API_KEY');
+    else if (preferido === 'emailjs') {
+      if (!ejServicio) faltan.push('EMAILJS_SERVICE_ID');
+      if (!ejPlantilla) faltan.push('EMAILJS_TEMPLATE_ID');
+      if (!ejPublica) faltan.push('EMAILJS_PUBLIC_KEY');
+    }
     else if (preferido === 'sendgrid') faltan.push('SENDGRID_API_KEY');
     else if (pedidoSmtp) {
       if (!smtpHost) faltan.push('SMTP_HOST');
@@ -167,7 +173,9 @@ function diagnosticoCorreo(vars) {
       remitente: remitente ? enmascarar(remitente) : '',
       smtpHost, smtpPort: v('SMTP_PORT'), smtpSecure: v('SMTP_SECURE'),
       smtpUser: smtpUser ? enmascarar(smtpUser) : '', smtpPassLargo: smtpPass.length,
-      emailjs: hayEmailjs, resend: hayResend, brevo: hayBrevo, sendgrid: haySendgrid,
+      resend: hayResend, brevo: hayBrevo, sendgrid: haySendgrid,
+      emailjsServicio: Boolean(ejServicio), emailjsPlantilla: Boolean(ejPlantilla),
+      emailjsPublica: Boolean(ejPublica), emailjsPrivada: Boolean(ejPrivada),
       claveNegocioLargo: v('PG_CLUB_ADMIN_KEY').length,
     } };
 }
@@ -271,8 +279,7 @@ export function crearPinClub(io) {
       error: '',
     };
     try {
-      const nombreCliente = String((await get('clientes/' + tel + '/nombre')) || '').split(' ')[0].slice(0, 40);
-      await correo.enviar({ para: correoDestino, asunto: mensaje.asunto, texto: mensaje.texto, html: mensaje.html, codigo, nombreCliente });
+      await correo.enviar({ para: correoDestino, asunto: mensaje.asunto, texto: mensaje.texto, html: mensaje.html, codigo: mensaje.codigo, minutos: mensaje.minutos, tipo: mensaje.tipo });
       registro.ok = true;
     } catch (e) {
       registro.error = String((e && e.message) || 'No se pudo enviar el correo.');
@@ -350,7 +357,7 @@ export function crearPinClub(io) {
       limitar(porPrueba, 'ip:' + String(ip || 'local'), 3, 60 * MINUTO);
     }
     const p = typeof correo.proveedor === 'function' ? correo.proveedor() : '';
-    if (!p) throw error('No hay proveedor de correo cargado. Completá SMTP_HOST, SMTP_USER y SMTP_PASS (o una clave API) y esperá el redeploy.', 400);
+    if (!p) throw error('No hay proveedor de correo cargado. Completá EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_ID y EMAILJS_PUBLIC_KEY (o SMTP_HOST, SMTP_USER y SMTP_PASS, o una clave API) y esperá el redeploy.', 400);
     try {
       await correo.enviar({
         para: destino,
@@ -388,7 +395,7 @@ export function crearPinClub(io) {
       ultimoAcceso: 0,
       fallos: 0,
       bloqueoHasta: 0,
-      version: 38,
+      version: 39,
       alta: (c && c.alta) || 'mostrador',
     };
     const cambios = { ['club_pin_cuentas/' + limpio]: datos };
@@ -429,7 +436,7 @@ export function crearPinClub(io) {
         fallos: 0,
         bloqueoHasta: 0,
         alta: 'directo',
-        version: 38,
+        version: 39,
       },
       ['club_pin_pendientes/' + limpio]: null,
     });
@@ -671,12 +678,12 @@ $('crear').addEventListener('click',function(){
     const dominio = remitente.indexOf('@') > -1 ? remitente.split('@').pop() : '';
     const datos = {
       ok: true,
-      version: 38,
+      version: 39,
       servicio: 'pg-club-pin',
       minutosToken: club.minutosToken,
       mostrador: club.mostradorActivo,
       correo: {
-        configurado: Boolean(proveedor && remitente),
+        configurado: Boolean(proveedor && (remitente || proveedor === 'emailjs')),
         faltan: diagnostico.faltan,
         proveedor: proveedor || 'sin configurar',
         remitente: dominio ? '***@' + dominio : '',
@@ -753,15 +760,19 @@ $('crear').addEventListener('click',function(){
       fila('SMTP_SECURE', d.enviado.smtpSecure || no) +
       fila('SMTP_USER', d.enviado.smtpUser || no) +
       fila('SMTP_PASS', d.enviado.smtpPassLargo ? si + ' (' + d.enviado.smtpPassLargo + ' caracteres)' : no) +
-      fila('EmailJS (4 variables)', d.enviado.emailjs ? si : no) +
       fila('RESEND_API_KEY', d.enviado.resend ? si : no) +
       fila('BREVO_API_KEY', d.enviado.brevo ? si : no) +
+      fila('EMAILJS_SERVICE_ID', d.enviado.emailjsServicio ? si : no) +
+      fila('EMAILJS_TEMPLATE_ID', d.enviado.emailjsPlantilla ? si : no) +
+      fila('EMAILJS_PUBLIC_KEY', d.enviado.emailjsPublica ? si : no) +
+      fila('EMAILJS_PRIVATE_KEY', d.enviado.emailjsPrivada ? si : no) +
       fila('SENDGRID_API_KEY', d.enviado.sendgrid ? si : no) +
       fila('Clave del negocio', d.enviado.claveNegocioLargo ? si + ' (' + d.enviado.claveNegocioLargo + ' caracteres)' : no) +
       (ultimo ? fila('Último intento', (ultimo.ok ? '<b style="color:#15803d">Enviado</b>' : '<b style="color:#b91c1c">Falló</b>') + (cuando ? ' · ' + cuando : '') + (ultimo.correo ? ' · ' + ultimo.correo : '')) : '') +
       (ultimo && ultimo.error ? fila('Motivo', String(ultimo.error)) : '') +
       '</table>' +
       lista +
+      (d.proveedor === 'emailjs' ? '<p style="margin:14px 0 0;padding:12px;border-radius:8px;background:#eff6ff;border:1px solid #bfdbfe;font-size:13.5px;color:#1e3a8a"><b>EmailJS:</b> la plantilla tiene que tener en «To Email» el valor <code>{{to_email}}</code>, y en el cuerpo <code>{{subject}}</code>, <code>{{message}}</code> y (si querés el código grande) <code>{{code}}</code>. Además, en EmailJS → Cuenta → Seguridad, la casilla «Allow EmailJS API for non-browser applications» tiene que estar activada. El plan gratuito permite 200 correos por mes.</p>' : '') +
       (d.proveedor === 'smtp' && !d.coincide ? '<p style="margin:14px 0 0;padding:12px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;font-size:13.5px;color:#991b1b"><b>Ojo:</b> el remitente y <code>SMTP_USER</code> son cuentas distintas. Gmail solo deja enviar desde la cuenta que se autentica, así que el envío va a fallar. Poné en <code>PG_CLUB_EMAIL_FROM</code> la misma dirección de <code>SMTP_USER</code>.</p>' : '') +
       (club.pruebaCorreoActiva ? '<h2 style="font-size:15px;margin:22px 0 8px">Probar el correo</h2>' +
         '<p style="margin:0 0 10px;font-size:13.5px;color:#4b5563">Manda un correo de verdad a la dirección que escribas. Si Gmail lo rechaza, acá aparece el motivo exacto.</p>' +

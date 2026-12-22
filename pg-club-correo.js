@@ -4,9 +4,17 @@
 // Proveedores admitidos (se usa el primero configurado):
 //   1) RESEND_API_KEY            + PG_CLUB_EMAIL_FROM
 //   2) BREVO_API_KEY             + PG_CLUB_EMAIL_FROM
-//   3) SENDGRID_API_KEY          + PG_CLUB_EMAIL_FROM
-//   0) EMAILJS_SERVICE_ID/TEMPLATE_ID/PUBLIC_KEY/PRIVATE_KEY (HTTPS)
-//   4) SMTP_HOST/SMTP_PORT/SMTP_USER/SMTP_PASS + PG_CLUB_EMAIL_FROM (nodemailer)
+//   3) EMAILJS_SERVICE_ID + EMAILJS_TEMPLATE_ID + EMAILJS_PUBLIC_KEY
+//      (+ EMAILJS_PRIVATE_KEY)  -> envia por HTTPS, sin SMTP
+//   4) SENDGRID_API_KEY          + PG_CLUB_EMAIL_FROM
+//   5) SMTP_HOST/SMTP_PORT/SMTP_USER/SMTP_PASS + PG_CLUB_EMAIL_FROM (nodemailer)
+//
+// EmailJS: el texto del correo sale de una plantilla hecha en el panel de
+// EmailJS. La plantilla tiene que usar {{to_email}} (Para), {{subject}},
+// {{message}} y, si se quiere el codigo grande, {{code}} y {{minutes}}.
+// En EmailJS, Cuenta -> Seguridad, hay que activar la casilla
+// "Allow EmailJS API for non-browser applications" para poder enviar desde
+// el servidor. El plan gratuito deja 200 correos por mes y 1 por segundo.
 import http from 'node:http';
 import https from 'node:https';
 
@@ -42,14 +50,59 @@ function pedirJson(url, { method = 'POST', headers = {}, cuerpo } = {}) {
         res.setEncoding('utf8');
         res.on('data', (c) => (d += c));
         res.on('end', () => {
-          if (res.statusCode < 200 || res.statusCode >= 300) return reject(new ErrorCorreo('El proveedor de correo rechazó el envío (HTTP ' + res.statusCode + ').', 502));
+          if (res.statusCode < 200 || res.statusCode >= 300) return reject(ErrorCorreo('El proveedor de correo rechazó el envío (HTTP ' + res.statusCode + ').', 502));
           resolve(d ? JSON.parse(d) : {});
         });
       }
     );
-    req.on('error', () => reject(new ErrorCorreo('No se pudo conectar con el proveedor de correo.', 502)));
-    req.on('timeout', () => req.destroy(new ErrorCorreo('El proveedor de correo no respondió a tiempo.', 504)));
+    req.on('error', () => reject(ErrorCorreo('No se pudo conectar con el proveedor de correo.', 502)));
+    req.on('timeout', () => req.destroy(ErrorCorreo('El proveedor de correo no respondió a tiempo.', 504)));
     if (datos) req.write(datos);
+    req.end();
+  });
+}
+
+// Traduce los rechazos de EmailJS (vienen como texto plano) a algo accionable.
+export function explicarEmailJS(status, texto) {
+  const t = String(texto || '').toLowerCase();
+  const s = Number(status) || 0;
+  const recorte = String(texto || '').slice(0, 160);
+  if (/non-browser|api access|api calls are disabled/.test(t)) return new ErrorCorreo('EmailJS tiene bloqueadas las llamadas desde servidor (403). Entrá a tu cuenta de EmailJS, Cuenta → Seguridad, y activá la casilla «Allow EmailJS API for non-browser applications».', 502);
+  if (/private key|accesstoken/.test(t)) return new ErrorCorreo('EmailJS rechazó la clave privada (403). Revisá EMAILJS_PRIVATE_KEY: se copia en EmailJS, Cuenta → General → API Keys.', 502);
+  if (/public key|user_id/.test(t)) return new ErrorCorreo('EmailJS rechazó la clave pública (400). Revisá EMAILJS_PUBLIC_KEY: es la Public Key de la cuenta, en EmailJS, Cuenta → General → API Keys.', 502);
+  if (/service/.test(t)) return new ErrorCorreo('EmailJS no encontró el servicio (400). Revisá EMAILJS_SERVICE_ID: es el ID del servicio de correo conectado en Email Services.', 502);
+  if (/template/.test(t)) return new ErrorCorreo('EmailJS no encontró la plantilla (400). Revisá EMAILJS_TEMPLATE_ID: es el ID de la plantilla en Email Templates.', 502);
+  if (/recipient|address|to_email/.test(t)) return new ErrorCorreo('EmailJS no aceptó la dirección del destinatario (' + s + '). En la plantilla de EmailJS, el campo «To Email» tiene que ser {{to_email}}.', 502);
+  if (s === 429) return new ErrorCorreo('EmailJS está limitando los envíos (429): deja 1 envío por segundo y, en plan gratuito, 200 por mes. Esperá un momento y probá otra vez.', 429);
+  if (s === 403) return new ErrorCorreo('EmailJS rechazó el envío (403): ' + recorte, 502);
+  return new ErrorCorreo('EmailJS no pudo enviar (HTTP ' + s + '): ' + recorte, 502);
+}
+
+// Pide una URL y devuelve el texto tal cual (EmailJS responde "OK", no JSON).
+function pedirTexto(url, cuerpo, timeoutMs = 15000) {
+  const u = new URL(url);
+  const lib = u.protocol === 'http:' ? http : https;
+  const datos = Buffer.from(JSON.stringify(cuerpo));
+  return new Promise((resolve, reject) => {
+    const req = lib.request(
+      {
+        hostname: u.hostname,
+        port: u.port || undefined,
+        path: u.pathname + u.search,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Content-Length': datos.length },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        let d = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => (d += c));
+        res.on('end', () => resolve({ status: res.statusCode, texto: d }));
+      }
+    );
+    req.on('error', () => reject(new ErrorCorreo('No se pudo conectar con EmailJS.', 502)));
+    req.on('timeout', () => req.destroy(new ErrorCorreo('EmailJS no respondió a tiempo.', 504)));
+    req.write(datos);
     req.end();
   });
 }
@@ -64,10 +117,10 @@ export function explicarSendGrid(texto) {
 }
 
 // Ningun envio puede quedar colgado: si el proveedor no contesta, se corta.
-function conLimite(promesa, ms, que) {
+function conLimite(promesa, ms, que, mensaje) {
   return Promise.race([
     promesa,
-    new Promise((_, rej) => setTimeout(() => rej(new ErrorCorreo('El envío por ' + que + ' no respondió en ' + Math.round(ms / 1000) + ' segundos. Puede ser que el hosting bloquee el puerto de correo: probá SMTP_PORT=465 con SMTP_SECURE=true, o cambiá a un proveedor por HTTPS (SendGrid, Brevo o Resend).', 504)), ms)),
+    new Promise((_, rej) => setTimeout(() => rej(new ErrorCorreo(mensaje || ('El envío por ' + que + ' no respondió en ' + Math.round(ms / 1000) + ' segundos. Puede ser que el hosting bloquee el puerto de correo: probá SMTP_PORT=465 con SMTP_SECURE=true, o cambiá a un proveedor por HTTPS (EmailJS, SendGrid, Brevo o Resend).'), 504)), ms)),
   ]);
 }
 
@@ -80,48 +133,57 @@ export function crearCorreoClub(env = process.env, deps = {}) {
     // (siempre que este completo). Sirve para no borrar claves viejas.
     const preferido = String(env.PG_CLUB_EMAIL_PROVEEDOR || '').trim().toLowerCase();
     const listo = {
-      emailjs: Boolean(env.EMAILJS_SERVICE_ID && env.EMAILJS_TEMPLATE_ID && env.EMAILJS_PUBLIC_KEY && env.EMAILJS_PRIVATE_KEY),
       resend: Boolean(env.RESEND_API_KEY),
       brevo: Boolean(env.BREVO_API_KEY),
+      emailjs: Boolean(env.EMAILJS_SERVICE_ID && env.EMAILJS_TEMPLATE_ID && env.EMAILJS_PUBLIC_KEY),
       sendgrid: Boolean(env.SENDGRID_API_KEY),
       smtp: Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS),
     };
     if (preferido && listo[preferido]) return preferido;
-    if (listo.emailjs) return 'emailjs';
     if (listo.resend) return 'resend';
     if (listo.brevo) return 'brevo';
+    if (listo.emailjs) return 'emailjs';
     if (listo.sendgrid) return 'sendgrid';
     if (listo.smtp) return 'smtp';
     return '';
   }
 
-  async function enviar({ para, asunto, texto, html, codigo, nombreCliente }) {
+  async function enviar({ para, asunto, texto, html, codigo, minutos, tipo }) {
     const p = proveedor();
-    if (!remitente) throw new ErrorCorreo('Falta configurar el correo remitente del Club (PG_CLUB_EMAIL_FROM).');
     if (!p) throw new ErrorCorreo('El envío de correo todavía no está configurado. Avisá al negocio.');
+    if (p !== 'emailjs' && !remitente) throw new ErrorCorreo('Falta configurar el correo remitente del Club (PG_CLUB_EMAIL_FROM).');
     if (p === 'emailjs') {
+      const cuerpo = {
+        service_id: String(env.EMAILJS_SERVICE_ID || '').trim(),
+        template_id: String(env.EMAILJS_TEMPLATE_ID || '').trim(),
+        user_id: String(env.EMAILJS_PUBLIC_KEY || '').trim(),
+        accessToken: String(env.EMAILJS_PRIVATE_KEY || '').trim(),
+        template_params: {
+          to_email: para,
+          recipient_email: para,
+          from_name: nombre,
+          subject: asunto,
+          message: texto,
+          content: html,
+          html: html,
+          code: codigo ? String(codigo) : '',
+          minutes: minutos ? String(minutos) : '',
+          tipo: tipo || '',
+        },
+      };
       let r;
       try {
-        r = await (deps.fetch || fetch)('https://api.emailjs.com/api/v1.0/email/send', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            service_id: env.EMAILJS_SERVICE_ID,
-            template_id: env.EMAILJS_TEMPLATE_ID,
-            user_id: env.EMAILJS_PUBLIC_KEY,
-            accessToken: env.EMAILJS_PRIVATE_KEY,
-            template_params: { to_name: nombreCliente || 'cliente', to_email: para, codigo_pin: codigo || 'PRUEBA' },
-          }),
-          signal: AbortSignal.timeout(15000),
-        });
-      } catch {
-        throw new ErrorCorreo('No se pudo conectar con EmailJS.', 502);
+        r = deps.emailjs
+          ? await deps.emailjs(cuerpo)
+          : await conLimite(pedirTexto('https://api.emailjs.com/api/v1.0/email/send', cuerpo), 25000, 'EmailJS', 'EmailJS no respondió en 25 segundos. Puede que su servicio esté caído; probá de nuevo en un rato.');
+      } catch (e) {
+        if (e && e.status) throw e;
+        throw new ErrorCorreo('No se pudo hablar con EmailJS: ' + String((e && e.message) || 'sin más datos'), 502);
       }
-      if (!r.ok) {
-        const motivo = (await r.text().catch(() => '')).slice(0, 200);
-        throw new ErrorCorreo('EmailJS rechazó el envío (HTTP ' + r.status + '): ' + motivo, 502);
-      }
-    } else if (p === 'resend') {
+      if (!r || r.status < 200 || r.status >= 300) throw explicarEmailJS(r && r.status, (r && r.texto) || '');
+      return { ok: true, proveedor: 'emailjs' };
+    }
+    if (p === 'resend') {
       await conLimite(pedirJson('https://api.resend.com/emails', {
         headers: { Authorization: 'Bearer ' + env.RESEND_API_KEY },
         cuerpo: { from: nombre + ' <' + remitente + '>', to: [para], subject: asunto, text: texto, html },
@@ -171,7 +233,7 @@ export function crearCorreoClub(env = process.env, deps = {}) {
         if (e && e.status) throw e;
         const t = String((e && e.message) || '');
         if (/timeout|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ESOCKET|ECONNRESET/i.test(t)) {
-          throw new ErrorCorreo('No se pudo conectar con ' + env.SMTP_HOST + ':' + (env.SMTP_PORT || 587) + ' (tiempo agotado). Lo más probable es que el hosting esté bloqueando el puerto de correo. Probá SMTP_PORT=465 con SMTP_SECURE=true, o cambiá a un proveedor por HTTPS (SendGrid, Brevo o Resend).', 504);
+          throw new ErrorCorreo('No se pudo conectar con ' + env.SMTP_HOST + ':' + (env.SMTP_PORT || 587) + ' (tiempo agotado). Lo más probable es que el hosting esté bloqueando el puerto de correo. Probá SMTP_PORT=465 con SMTP_SECURE=true, o cambiá a un proveedor por HTTPS (EmailJS, SendGrid, Brevo o Resend).', 504);
         }
         if (/535|EAUTH|Invalid login|Username and Password not accepted/i.test(t)) {
           throw new ErrorCorreo('Gmail rechazó el usuario o la contraseña (535). SMTP_PASS tiene que ser la contraseña de aplicación de 16 letras de la misma cuenta que SMTP_USER.', 502);
@@ -202,7 +264,7 @@ export function crearCorreoClub(env = process.env, deps = {}) {
       '<div style="font-size:34px;letter-spacing:10px;font-weight:700;background:#f0fdfa;border:1px solid #99f6e4;border-radius:12px;padding:16px;text-align:center">' + codigo + '</div>' +
       '<p style="margin:16px 0 0;color:#475569;font-size:14px">Vence en ' + minutos + ' minutos y se puede usar una sola vez.<br>Si no fuiste vos, ignorá este correo: nadie puede entrar sin el código.</p>' +
       '</div>';
-    return { texto, html, asunto: 'PG del Campo: código para ' + accion };
+    return { texto, html, asunto: 'PG del Campo: código para ' + accion, codigo, minutos, tipo };
   }
 
   return { enviar, codigoPin, proveedor };
