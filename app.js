@@ -19,15 +19,15 @@ export function crearAppClub(io,env=process.env){
  clubIO.wallet=crearWalletFirmado(clubIO);clubIO.clubPublico=instalarClubPublico(app,clubIO);instalarPedidosClub(app,clubIO);
  // Acceso con PIN de 4 digitos (cuenta = WhatsApp registrado, correo solo para crear/recuperar).
  instalarPinClub(app,clubIO);
- app.get('/salud',(req,res)=>res.json({ok:true,version:40,servicio:'pg-club-independiente',build:'V40 · Club: escritura en raiz arreglada (PIN simple y pedidos) + EmailJS'}));
+ app.get('/salud',(req,res)=>res.json({ok:true,version:41,servicio:'pg-club-independiente',build:'V41 · Club: cada PIN abre solo su WhatsApp (consulta publica cerrada)'}));
  // La pantalla de la Tarjeta (index.html) se sirve en la raiz, igual que en la tienda.
  app.get('/',(req,res)=>{
   if(fs.existsSync(PAGINA))return res.sendFile(PAGINA);
-  res.json({servicio:'PG Club independiente',version:40,salud:'/salud',pin:'/club/pin/salud',nota:'Falta index.html en la raiz del servidor.'});
+  res.json({servicio:'PG Club independiente',version:41,salud:'/salud',pin:'/club/pin/salud',nota:'Falta index.html en la raiz del servidor.'});
  });
  app.get('/index.html',(req,res)=>fs.existsSync(PAGINA)?res.sendFile(PAGINA):res.redirect('/'));
  // Datos del servicio en JSON (antes estaban en la raiz).
- app.get('/info',(req,res)=>res.json({servicio:'PG Club independiente',version:40,salud:'/salud',pin:'/club/pin/salud'}));
+ app.get('/info',(req,res)=>res.json({servicio:'PG Club independiente',version:41,salud:'/salud',pin:'/club/pin/salud'}));
  // Diagnostico de la base: dice si responde y que variable falta.
  app.get('/club/pin/db',async(req,res)=>{
   const vars=process.env;let host='';try{host=new URL(String(vars.FIREBASE_DB_URL||'')).host;}catch(e){host=String(vars.FIREBASE_DB_URL||'');}

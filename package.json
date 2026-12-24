@@ -1,6 +1,6 @@
 {
   "name": "pg-club-servidor-independiente",
-  "version": "40.0.0",
+  "version": "41.0.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -10,7 +10,7 @@
     "start": "node server.js"
   },
   "dependencies": {
-    "express": "^4.21.2",
+    "express": "^4.22.3",
     "firebase-admin": "^13.0.0"
   },
   "optionalDependencies": {

@@ -314,6 +314,20 @@ export function crearPinClub(io) {
     return ruta;
   }
 
+  // Un numero con compras registradas ya es cliente del Club. Su PIN no se
+  // puede crear desde la tienda sin pasar por el negocio: si no, cualquiera
+  // que escriba ese WhatsApp abriria la tarjeta de otro cliente.
+  const TEXTO_CLIENTE_CON_PIN = 'Este WhatsApp ya es cliente del Club. Para crear tu PIN, escribinos al WhatsApp 5797 3097 y te lo creamos al instante.';
+  async function tieneHistorial(tel) {
+    const nodo = (await get('clientes/' + tel)) || {};
+    if (nodo.nombre) return true;
+    const n = Number(nodo.total_compras);
+    if (Number.isFinite(n) && n > 0) return true;
+    const compras = nodo && typeof nodo.compras === 'object' && nodo.compras ? Object.keys(nodo.compras).length : 0;
+    if (compras > 0) return true;
+    return Number(nodo.estrellas) > 0;
+  }
+
   async function estado({ tel }, ip) {
     limitarIp(ip);
     const limpio = validarTel(limpiarTel(tel));
@@ -324,6 +338,8 @@ export function crearPinClub(io) {
       ok: true,
       tel: limpio,
       existe: Boolean(c),
+      // Sin PIN, pero con compras: el PIN solo lo crea el negocio (mostrador).
+      requiereMostrador: !c && await tieneHistorial(limpio),
       correo: correoMostrado ? mascaraCorreo(correoMostrado) : '',
       intentosRestantes: c ? Math.max(0, intentosPin - Number(c.fallos || 0)) : intentosPin,
       bloqueadoMinutos: bloqueo,
@@ -410,6 +426,7 @@ export function crearPinClub(io) {
     const c = normalizarCorreo(correoDestino);
     const existente = await cuenta(limpio);
     if (existente) throw error('Ese WhatsApp ya tiene un PIN. Entrá con tu PIN o usá "Olvidé mi PIN".', 409);
+    if (await tieneHistorial(limpio)) throw error(TEXTO_CLIENTE_CON_PIN, 409);
     return enviarCodigo(limpio, c, 'crear', ip);
   }
 
@@ -420,6 +437,7 @@ export function crearPinClub(io) {
     const limpio = validarTel(limpiarTel(tel));
     const nuevoPin = validarPin(pin);
     if (await cuenta(limpio)) throw error('Ese WhatsApp ya tiene un PIN. Entrá con tu PIN.', 409);
+    if (await tieneHistorial(limpio)) throw error(TEXTO_CLIENTE_CON_PIN, 409);
     const sal = randomBytes(16).toString('hex');
     const ahora = clock();
     await patch('', {
@@ -449,6 +467,7 @@ export function crearPinClub(io) {
     const limpio = validarTel(limpiarTel(tel));
     const nuevoPin = validarPin(pin);
     if (await cuenta(limpio)) throw error('Ese WhatsApp ya tiene un PIN. Entrá con tu PIN.', 409);
+    if (await tieneHistorial(limpio)) throw error(TEXTO_CLIENTE_CON_PIN, 409);
     const rutaCodigo = await usarCodigo(limpio, 'crear', codigo);
     const reg = await get(rutaCodigo);
     if (!reg || reg.tel !== limpio || reg.tipo !== 'crear') throw error('El código no es correcto. Pedí uno nuevo.', 401);
@@ -549,8 +568,18 @@ export function crearPinClub(io) {
     return { ok: true, token: pase.token, expira: pase.expira, tarjeta: await resumen(limpio, c.nombre) };
   }
 
-  async function tarjeta({ token }) {
+  // El pase manda: la tarjeta se lee con el WhatsApp que viene firmado dentro
+  // del pase. Si el cliente (o cualquier otro) mandara otro numero en el
+  // cuerpo, se rechaza en vez de contestar con datos ajenos.
+  function mismoTelefono(cuerpo, tel) {
+    const dicho = limpiarTel(String(tel || ''));
+    if (!dicho) return;
+    if (dicho !== cuerpo.t) throw error('Ese pase es de otro WhatsApp. Entrá de nuevo con tu PIN.', 403);
+  }
+
+  async function tarjeta({ token, tel, whatsapp }) {
     const cuerpo = firmador.verificar(token);
+    mismoTelefono(cuerpo, tel || whatsapp);
     const c = await cuenta(cuerpo.t);
     if (!c) throw error('Tu cuenta no está disponible. Volvé a crear tu PIN.', 401);
     return resumen(cuerpo.t, c.nombre);
@@ -597,8 +626,9 @@ export function instalarPinClub(app, io) {
   app.post('/club/tarjeta', conPase(club.tarjeta));
   // El pase de Wallet tambien exige el PIN: nadie sin PIN puede generarlo.
   if (typeof io.wallet === 'function') {
-    app.post('/club/tarjeta/pase', conPase(async ({ token }) => {
+    app.post('/club/tarjeta/pase', conPase(async ({ token, tel, whatsapp }) => {
       const cuerpo = club.firmador.verificar(token);
+      if (limpiarTel(String(tel || whatsapp || '')) && limpiarTel(String(tel || whatsapp || '')) !== cuerpo.t) throw error('Ese pase es de otro WhatsApp. Entrá de nuevo con tu PIN.', 403);
       const c = await io.get('club_pin_cuentas/' + cuerpo.t);
       if (!c) throw Object.assign(Error('Tu cuenta no está disponible. Volvé a crear tu PIN.'), { status: 401 });
       return io.wallet(cuerpo.t, 'wallet');
@@ -678,7 +708,7 @@ $('crear').addEventListener('click',function(){
     const dominio = remitente.indexOf('@') > -1 ? remitente.split('@').pop() : '';
     const datos = {
       ok: true,
-      version: 40,
+      version: 41,
       servicio: 'pg-club-pin',
       minutosToken: club.minutosToken,
       mostrador: club.mostradorActivo,
@@ -698,7 +728,8 @@ $('crear').addEventListener('click',function(){
           cuando: Number(u.cuando || u.ts || 0),
           tipo: u.tipo || '',
           proveedor: u.proveedor || '',
-          correo: u.correo || '',
+          // Nunca devolver el correo completo de un cliente por esta via.
+          correo: u.correo ? mascaraCorreo(u.correo) : '',
           error: u.error || '',
         } : null;
       } catch (e) { datos.ultimoEnvio = null; }

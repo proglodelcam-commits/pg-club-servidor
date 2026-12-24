@@ -1,4 +1,4 @@
-# PG Club · Servidor independiente (V21 con PIN de 4 dígitos)
+# PG Club · Servidor independiente (V41 con PIN de 4 dígitos)
 
 Servicio del Club separado del bot de WhatsApp. En V21 la Tarjeta se abre con un
 **PIN de 4 dígitos** (como un cajero automático): la cuenta es el **WhatsApp
@@ -23,8 +23,9 @@ registrado** y el PIN **lo crea el cliente**.
 | POST | `/club/tarjeta/pase` | Entrega el pase de Wallet (solo con PIN válido) |
 | GET | `/salud`, `/club/pin/salud` | Estado del servicio |
 
-Se mantienen los endpoints públicos anteriores (`/club/publico/consultar`,
-`/club/pedido`, `/club/recibo`) para el checkout de la tienda.
+`/club/pedido` y `/club/recibo` se mantienen para el checkout de la tienda.
+`/club/publico/consultar` y `/club/publico/wallet` quedaron **cerrados (410)** en
+V41: sin PIN ya no se entregan estrellas ni pase de Wallet de nadie.
 
 ## Datos que guarda en Firebase RTDB
 
@@ -133,3 +134,13 @@ El negocio puede reiniciar su PIN borrando `club_pin_cuentas/{whatsapp}` y
 - **V40**: se arregla la escritura en la raíz de la base (`db.ref('')` no existe:
   se usa `db.ref('/')`). Eso rompía crear el PIN (con código y simple), recuperar
   y registrar pedidos. `/club/pin/db` ahora también prueba escritura.
+- **V41**: cada PIN abre únicamente la tarjeta de su WhatsApp.
+  - Se cierran `/club/publico/consultar` y `/club/publico/wallet` (410): antes
+    devolvían las estrellas de cualquier número con solo escribirlo.
+  - `/club/tarjeta` y `/club/tarjeta/pase` leen el WhatsApp del pase firmado y
+    responden 403 si el cuerpo trae otro número.
+  - Un WhatsApp que ya tiene compras no puede crearse el PIN desde la tienda
+    (estado devuelve `requiereMostrador: true`): el PIN lo crea el negocio con
+    `/club/pin/mostrador`. Así nadie abre la tarjeta de otro cliente escribiendo
+    su número.
+  - `/club/pin/salud?tel=` devuelve el correo enmascarado (antes salía completo).
